@@ -29,7 +29,7 @@ flowchart TB
         ScoringModel["Ridge Regression & Feature Extractor"]
         SHAP["Exact Linear SHAP Attribution & Counterfactuals"]
         Fairness["Fairness Suite (DIF, EEOC 80% Rule, Cohen's d)"]
-        SkillGraphEngine["Graphology Prerequisite & BKT Mastery Engine (84 Skills, 112 Edges)"]
+        SkillGraphEngine["Graphology Prerequisite & BKT Mastery Engine (83 Skills, 98 Edges; 420 Linked Questions)"]
     end
 
     subgraph Services ["Application Services"]
@@ -94,6 +94,12 @@ flowchart TD
     CheckStop -- Yes --> Finalize["Calculate Final Ability Trait &theta;<br/>Compute Percentile Rank &amp; Grade"]
     Finalize --> End([Session Complete &rarr; Generate Certified Report])
 ```
+
+**Seeded Bank & Taxonomy Calibration (Verified by `scripts/audit-seed.js`):**
+- **83** taxonomy skills connected by **98** directed prerequisite edges (`skillsData.js`), with **24** curated learning resources.
+- **420** active questions (`84` per track across `frontend`, `backend`, `fullstack`, `devops`, `datascience`), **100%** linked to valid taxonomy skills (`>= 2` questions per skill, `0` unmatched slugs).
+- Difficulty distribution (`143` easy, `138` medium, `100` hard, `39` expert) spans `b in [-2.5, 2.5]` with `a in [1.0, 2.0]` (`<= 35.7%` max in any single difficulty band per track); **74.8%** of 1,000 simulated candidates reach `SE <= 0.30` (see [CAT_VALIDATION.md](file:///C:/Users/Ashish%20Yadav/.gemini/antigravity/scratch/adaptiq/docs/CAT_VALIDATION.md)).
+- **Empirical Calibration Status (Real Data vs Expert Estimates):** **0 / 420** seeded items are empirically calibrated on live candidate responses yet — all **420 / 420** items start explicitly tagged `calibration.status = 'expert_estimate'`. When operational response logs reach `>= 200` unique examinees and `>= 30` responses per item (`>= 0.6` normalized / `>= 6/10` rubric pass cutoff), [calibration.js](file:///C:/Users/Ashish%20Yadav/.gemini/antigravity/scratch/adaptiq/server/src/ml/calibration.js) fits 2PL MMLE-EM (41-point `N(0,1)` quadrature, fixed `c=0.25` for 4-option MCQs and `0` otherwise, bounds `a in [0.3, 3.0]`, `b in [-4, 4]`, 50 iters, `1e-4` tol) via `npm run calibrate` or the Admin UI and stages `pending_review` proposals (`old -> new a/b`, SE, Infit/Outfit, $S\text{-}\chi^2$) that never auto-apply until explicitly approved by an admin (`empirically_calibrated`).
 
 ---
 

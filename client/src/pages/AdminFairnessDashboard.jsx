@@ -1,5 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, memo } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { List } from 'react-window';
 import { api, fairnessAPI } from '../services/api';
+import { useSafeQuery } from '../lib/queryClient';
 import {
   ShieldCheck,
   Scale,
@@ -37,9 +40,57 @@ import {
   RotateCcw
 } from 'lucide-react';
 
+const ReviewQueueRow = memo(function ReviewQueueRow({ index, style, ariaAttributes, items, onSelect }) {
+  const item = items[index];
+  if (!item) return null;
+
+  return (
+    <div
+      {...ariaAttributes}
+      style={style}
+      className="grid grid-cols-12 items-center border-b border-slate-800/60 hover:bg-slate-950/40 transition text-xs px-4"
+    >
+      <div className="col-span-3 font-semibold text-white truncate pr-2">{item.candidateName}</div>
+      <div className="col-span-3 font-mono text-slate-300 text-[11px] truncate pr-2">{item.triggerReason}</div>
+      <div className="col-span-2 font-mono text-white font-bold">{item.originalScore}/100</div>
+      <div className="col-span-1 font-mono text-amber-400">
+        {Math.round((item.confidenceScore || 0.65) * 100)}%
+      </div>
+      <div className="col-span-1">
+        <span
+          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+            item.severity === 'CRITICAL'
+              ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+              : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+          }`}
+        >
+          {item.severity}
+        </span>
+      </div>
+      <div className="col-span-2 text-right">
+        <button
+          type="button"
+          onClick={() => onSelect(item)}
+          className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[11px] font-semibold transition"
+        >
+          Review &amp; Resolve
+        </button>
+      </div>
+    </div>
+  );
+});
+
 export const AdminFairnessDashboard = () => {
-  const [activeTab, setActiveTab] = useState('metrics'); // 'metrics' | 'dif' | 'llm-bias' | 'proctoring' | 'review-queue' | 'audit'
-  const [loading, setLoading] = useState(true);
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') || 'metrics';
+  const [activeTab, setActiveTab] = useState(initialTab); // 'metrics' | 'dif' | 'llm-bias' | 'proctoring' | 'review-queue' | 'audit'
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam) {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams]);
   const [error, setError] = useState('');
 
   // Overview metrics state
@@ -84,12 +135,14 @@ export const AdminFairnessDashboard = () => {
   // Audit Logs state
   const [auditLogs, setAuditLogs] = useState([]);
 
-  // Fetch initial dashboard data
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      setError('');
-
+  // Fetch initial dashboard data via TanStack Query
+  const {
+    data: fairnessBundle,
+    isLoading: loading,
+    refetch: fetchData
+  } = useSafeQuery({
+    queryKey: ['fairness', 'dashboard'],
+    queryFn: async () => {
       const [overviewRes, difRes, queueRes, auditRes, proctorRes] = await Promise.all([
         fairnessAPI.getOverview().catch(() => ({ data: { data: null } })),
         fairnessAPI.getQuestionsDIF().catch(() => ({ data: { data: { questions: [], summary: null } } })),
@@ -97,26 +150,29 @@ export const AdminFairnessDashboard = () => {
         fairnessAPI.getAuditLogs().catch(() => ({ data: { data: { logs: [] } } })),
         fairnessAPI.getProctoringFairness().catch(() => ({ data: { data: null } }))
       ]);
-
-      setOverview(overviewRes.data?.data);
-      setDifQuestions(difRes.data?.data?.questions || []);
-      setDifSummary(difRes.data?.data?.summary);
-      setReviewItems(queueRes.data?.data?.items || []);
-      setAuditLogs(auditRes.data?.data?.logs || []);
-      if (proctorRes.data?.data) {
-        setProctorFairness(proctorRes.data.data);
-      }
-    } catch (err) {
-      console.error('Failed to load fairness dashboard data:', err);
-      setError('Failed to load algorithmic fairness telemetry.');
-    } finally {
-      setLoading(false);
+      return {
+        overview: overviewRes.data?.data || null,
+        difQuestions: difRes.data?.data?.questions || [],
+        difSummary: difRes.data?.data?.summary || null,
+        reviewItems: queueRes.data?.data?.items || [],
+        auditLogs: auditRes.data?.data?.logs || [],
+        proctorFairness: proctorRes.data?.data || null
+      };
     }
-  };
+  });
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    if (fairnessBundle) {
+      setOverview(fairnessBundle.overview);
+      setDifQuestions(fairnessBundle.difQuestions);
+      setDifSummary(fairnessBundle.difSummary);
+      setReviewItems(fairnessBundle.reviewItems);
+      setAuditLogs(fairnessBundle.auditLogs);
+      if (fairnessBundle.proctorFairness) {
+        setProctorFairness(fairnessBundle.proctorFairness);
+      }
+    }
+  }, [fairnessBundle]);
 
   // Handle Question Quarantine Toggle
   const handleToggleQuarantine = async (questionId, currentStatus) => {
@@ -1051,65 +1107,42 @@ export const AdminFairnessDashboard = () => {
         </div>
       )}
 
-      {/* Tab 5: Human Review Queue with Confirm Violation, Dismiss, and Retest Actions */}
+      {/* Tab 5: Human Review Queue (Virtualized with react-window) */}
       {activeTab === 'review-queue' && (
         <div className="space-y-6">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400 uppercase font-mono text-[10px]">
-                    <th className="py-3 px-4">Candidate</th>
-                    <th className="py-3 px-3">Trigger Reason</th>
-                    <th className="py-3 px-3">AI Score</th>
-                    <th className="py-3 px-3">Confidence</th>
-                    <th className="py-3 px-3">Severity</th>
-                    <th className="py-3 px-3">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60">
-                  {reviewItems.map((item) => (
-                    <tr key={item._id} className="hover:bg-slate-950/40 transition">
-                      <td className="py-3 px-4 font-semibold text-white">{item.candidateName}</td>
-                      <td className="py-3 px-3 font-mono text-slate-300 text-[11px]">{item.triggerReason}</td>
-                      <td className="py-3 px-3 font-mono text-white font-bold">{item.originalScore}/100</td>
-                      <td className="py-3 px-3 font-mono text-amber-400">
-                        {Math.round((item.confidenceScore || 0.65) * 100)}%
-                      </td>
-                      <td className="py-3 px-3">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            item.severity === 'CRITICAL'
-                              ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                              : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                          }`}
-                        >
-                          {item.severity}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedReviewItem(item);
-                            setOverrideScore(item.originalScore);
-                          }}
-                          className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[11px] font-semibold transition"
-                        >
-                          Review &amp; Resolve
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {reviewItems.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-500 text-xs">
-                        Review queue is clear. No pending algorithmic score audits or integrity flags.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+              <div className="min-w-[720px]">
+                <div className="grid grid-cols-12 border-b border-slate-800 bg-slate-950/70 text-slate-400 uppercase font-mono text-[10px] py-3 px-4">
+                  <div className="col-span-3">Candidate</div>
+                  <div className="col-span-3">Trigger Reason</div>
+                  <div className="col-span-2">AI Score</div>
+                  <div className="col-span-1">Confidence</div>
+                  <div className="col-span-1">Severity</div>
+                  <div className="col-span-2 text-right">Action</div>
+                </div>
+                {reviewItems.length > 0 ? (
+                  <List
+                    rowComponent={ReviewQueueRow}
+                    rowCount={reviewItems.length}
+                    rowHeight={56}
+                    defaultHeight={420}
+                    overscanCount={4}
+                    style={{ height: Math.min(480, reviewItems.length * 56), width: '100%' }}
+                    rowProps={{
+                      items: reviewItems,
+                      onSelect: (item) => {
+                        setSelectedReviewItem(item);
+                        setOverrideScore(item.originalScore);
+                      }
+                    }}
+                  />
+                ) : (
+                  <div className="py-8 text-center text-slate-500 text-xs">
+                    Review queue is clear. No pending algorithmic score audits or integrity flags.
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 

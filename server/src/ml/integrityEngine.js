@@ -179,8 +179,8 @@ export function calculateSessionIntegrityScore(events = [], initialScore = 100) 
     eventCounts[type] = (eventCounts[type] || 0) + 1;
     const count = eventCounts[type];
 
-    let deduction = 0;
-    let severity = 'INFO';
+    let deduction;
+    let severity;
 
     switch (type) {
       case 'tab_switch':
@@ -195,7 +195,7 @@ export function calculateSessionIntegrityScore(events = [], initialScore = 100) 
         break;
 
       case 'paste':
-      case 'paste_anomaly':
+      case 'paste_anomaly': {
         const charCount = ev.metadata?.charCount || 0;
         if (charCount > 100) {
           deduction = INTEGRITY_PENALTIES.paste.largeBurst;
@@ -205,18 +205,20 @@ export function calculateSessionIntegrityScore(events = [], initialScore = 100) 
           severity = 'WARNING';
         }
         break;
+      }
 
       case 'typing_anomaly':
         deduction = INTEGRITY_PENALTIES.typing_anomaly.initial;
         severity = 'HIGH';
         break;
 
-      case 'ai_text_risk_indicator':
+      case 'ai_text_risk_indicator': {
         const prob = ev.metadata?.aiProbability || 0.8;
         deduction = prob >= 0.7 ? INTEGRITY_PENALTIES.ai_text_risk_indicator.high : INTEGRITY_PENALTIES.ai_text_risk_indicator.moderate;
         severity = 'CRITICAL';
         if (!primaryFlagReason) primaryFlagReason = 'High AI-Generated Content Risk';
         break;
+      }
 
       case 'multiple_faces':
         deduction = INTEGRITY_PENALTIES.multiple_faces.initial;

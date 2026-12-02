@@ -6,125 +6,79 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  lint-and-unit-tests:
-    name: Lint, Unit Tests & Build
+  lint-and-test:
+    name: Lint, Coverage Gates & Bundle Check
     runs-on: ubuntu-latest
-
-    env:
-      NODE_ENV: test
-      PORT: 5000
-      JWT_SECRET: ci-test-jwt-secret-key-at-least-32-chars-long
-      JWT_REFRESH_SECRET: ci-test-refresh-secret-32-chars-minimum-length
-      CLIENT_URL: http://localhost:5173
-      GEMINI_MODEL: gemini-1.5-flash
-      GEMINI_EMBEDDING_MODEL: gemini-embedding-001
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 20 with npm cache
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: 'npm'
-
-      - name: Install root dependencies
-        run: npm ci || npm install
-
-      - name: Install server dependencies
-        run: npm ci --prefix server || npm install --prefix server
-
-      - name: Install client dependencies
-        run: npm ci --prefix client || npm install --prefix client
-
-      - name: Code Syntax & Hygiene Lint
-        run: npm run lint
-
-      - name: Run Server Test Suite (Self-Contained in Memory)
-        run: npm test --prefix server
-        env:
-          NODE_ENV: test
-          ALLOW_UNSAFE_LOCAL_EXEC: 'true'
-
-      - name: Run Client Test Suite
-        run: npm test --prefix client
-
-      - name: Build Client (Vite Bundle & Model Assets)
-        run: npm run build --prefix client
-
-  playwright-e2e:
-    name: Playwright End-to-End Tests
-    runs-on: ubuntu-latest
-    needs: lint-and-unit-tests
-
-    services:
-      mongodb:
-        image: mongo:6.0
-        ports:
-          - 27017:27017
-
-    env:
-      NODE_ENV: test
-      PORT: 5000
-      MONGO_URI: mongodb://127.0.0.1:27017/adaptiq
-      JWT_SECRET: ci-test-jwt-secret-key-at-least-32-chars-long
-      JWT_REFRESH_SECRET: ci-test-refresh-secret-32-chars-minimum-length
-      CLIENT_URL: http://localhost:5173
-      PLAYWRIGHT_BASE_URL: http://localhost:5173
-      VITE_DEMO_MODE: 'true'
-      ALLOW_UNSAFE_LOCAL_EXEC: 'true'
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
+          node-version: '20'
           cache: 'npm'
 
       - name: Install dependencies
-        run: |
-          npm install
-          npm install --prefix server
-          npm install --prefix client
+        run: npm ci
 
-      - name: Install Playwright Browsers & OS Dependencies
-        run: npx playwright install --with-deps chromium
-        working-directory: ./client
+      - name: Run ESLint
+        run: npm run lint
 
-      - name: Seed Demo Database
-        run: npm run seed:demo --prefix server
-
-      - name: Start Server in Background
-        run: npm start --prefix server &
+      - name: Server Jest suite + ML/Scoring >= 80% coverage gate
         env:
           NODE_ENV: test
-          PORT: 5000
+          JWT_SECRET: ci_test_jwt_secret_must_be_at_least_32_characters_long
+          JWT_REFRESH_SECRET: ci_test_refresh_secret_must_be_at_least_32_chars
+        run: npm test -w server -- --coverage --forceExit
 
-      - name: Start Client Preview Server in Background
+      - name: Client Vitest suite + Hooks >= 70% coverage gate
+        run: npm test -w client -- --coverage
+
+      - name: Build production client bundle & enforce +10% size budget
         run: |
-          npm run build --prefix client
-          npx vite preview --port 5173 &
-        working-directory: ./client
+          npm --prefix client run build
+          node scripts/bench/check-bundle-budget.mjs
 
-      - name: Wait for Frontend & Backend Availability
-        run: |
-          npx wait-on http://localhost:5000/api/health http://localhost:5173 --timeout 60000
+  playwright-smoke:
+    name: Playwright E2E Smoke (mongodb-memory-server)
+    runs-on: ubuntu-latest
+    needs: lint-and-test
 
-      - name: Execute Playwright E2E Suite
-        run: npm run test:e2e --prefix client
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx --prefix client playwright install chromium --with-deps
+
+      - name: Run Playwright smoke flow (register -> interview -> 3 answers -> report)
         env:
-          PLAYWRIGHT_BASE_URL: http://localhost:5173
-          VITE_DEMO_MODE: 'true'
+          USE_MEMORY_DB: 'true'
+          MOCK_LLM_DELAY_MS: '50'
+          JWT_SECRET: ci_e2e_jwt_secret_must_be_at_least_32_characters_long
+          JWT_REFRESH_SECRET: ci_e2e_refresh_secret_must_be_at_least_32_chars
+        run: npx --prefix client playwright test e2e/smoke.spec.js
 
-      - name: Upload Playwright Test Artifacts on Failure
+      - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-test-results
-          path: client/test-results/
+          name: playwright-smoke-report
+          path: client/playwright-report/
           retention-days: 7

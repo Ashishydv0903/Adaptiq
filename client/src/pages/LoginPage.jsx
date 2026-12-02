@@ -111,8 +111,8 @@ export const LoginPage = () => {
           </button>
         </form>
 
-        {/* Quick Demo Logins (Visible only in development) */}
-        {import.meta.env.DEV && (
+        {/* Quick Demo Logins (Enabled by default unless explicitly disabled) */}
+        {import.meta.env.VITE_DEMO_MODE !== 'false' && (
           <div className="border-t border-[#1B3A60] pt-5">
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-300 mb-3 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-[#52D68A]" /> Quick Demo Logins
@@ -120,6 +120,7 @@ export const LoginPage = () => {
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
+                data-testid="quick-demo-candidate"
                 onClick={() => handleDemoFill('candidate@adaptiq.ai', 'Candidate@123456')}
                 className="py-1.5 px-2 bg-[#0B192C] hover:bg-[#1B3A60] border border-[#1B3A60] hover:border-[#52D68A] rounded-lg text-xs font-semibold text-[#52D68A] transition-all text-center"
               >
@@ -127,6 +128,7 @@ export const LoginPage = () => {
               </button>
               <button
                 type="button"
+                data-testid="quick-demo-recruiter"
                 onClick={() => handleDemoFill('recruiter@adaptiq.ai', 'Recruiter@123456')}
                 className="py-1.5 px-2 bg-[#0B192C] hover:bg-[#1B3A60] border border-[#1B3A60] hover:border-amber-400 rounded-lg text-xs font-semibold text-amber-300 transition-all text-center"
               >
@@ -134,6 +136,7 @@ export const LoginPage = () => {
               </button>
               <button
                 type="button"
+                data-testid="quick-demo-admin"
                 onClick={() => handleDemoFill('admin@adaptiq.ai', 'Admin@123456')}
                 className="py-1.5 px-2 bg-[#0B192C] hover:bg-[#1B3A60] border border-[#1B3A60] hover:border-rose-400 rounded-lg text-xs font-semibold text-rose-300 transition-all text-center"
               >

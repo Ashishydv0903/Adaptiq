@@ -20,6 +20,8 @@ import { calculateMantelHaenszelDIF, batchAnalyzeQuestionsDIF } from '../ml/dif.
 import { getProctoringFairnessMetrics, setAccessibilityOverride } from '../services/fairness/proctorFairnessMetrics.js';
 import { runLLMScorerBiasTest } from '../services/scoring/llmBiasTest.js';
 import { logger } from '../config/logger.js';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
+import poolCache from '../services/cache/poolCache.js';
 
 /**
  * Log action to tamper-evident Audit Log
@@ -158,15 +160,28 @@ export const getFairnessOverview = async (req, res, next) => {
     // If database sessions and demographics exist, aggregate live data
     if (mongoose.connection.readyState === 1) {
       try {
-        const demographics = await Demographic.find();
+        const demographics = await Demographic.find()
+          .select('userId gender ethnicity')
+          .limit(100)
+          .lean();
+
         if (demographics.length > 5) {
-          const sessions = await AssessmentSession.find({ status: 'completed' });
+          const userIds = demographics.map((d) => d.userId);
+          const sessions = await AssessmentSession.find(
+            {
+              $or: [{ candidateId: { $in: userIds } }, { userId: { $in: userIds } }],
+              status: 'completed'
+            },
+            'userId candidateId responses.score'
+          ).lean();
+
           const userScores = {};
           sessions.forEach((s) => {
+            const uid = String(s.candidateId || s.userId);
             const avgScore = s.responses?.length
               ? s.responses.reduce((sum, r) => sum + (r.score || 0), 0) / s.responses.length
               : 75;
-            userScores[String(s.userId)] = Math.round(avgScore * 100);
+            userScores[uid] = Math.round(avgScore * 100);
           });
 
           const liveMales = [];
@@ -244,36 +259,58 @@ export const getFairnessOverview = async (req, res, next) => {
  */
 export const getQuestionsDIFAudit = async (req, res, next) => {
   try {
+    const { limit, cursor, skip } = parsePagination(req.query, 20, 100);
     let questions = [];
+    let paginationMeta = { limit, hasMore: false, nextCursor: null };
 
     if (mongoose.connection.readyState === 1) {
-      questions = await Question.find().limit(50);
+      const query = {};
+      if (cursor && mongoose.Types.ObjectId.isValid(cursor)) {
+        query._id = { $lt: cursor };
+      }
+      questions = await Question.find(query)
+        .sort({ 'difStats.category': -1, _id: -1 })
+        .skip(cursor ? 0 : skip)
+        .limit(limit)
+        .select('_id title track status difStats createdAt')
+        .lean();
+      paginationMeta = buildPaginationMeta(questions, limit, '_id');
     }
 
-    // Build DIF analysis for questions
+    // Build deterministic Mantel-Haenszel DIF analysis across items
     const mockOrRealItems = (questions.length ? questions : [
       { _id: 'q1', title: 'Two Sum Algorithmic Complexity', track: 'fullstack', status: 'active' },
       { _id: 'q2', title: 'React Virtual DOM Reconciliation', track: 'frontend', status: 'active' },
       { _id: 'q3', title: 'Distributed Cache Invalidation Strategies', track: 'backend', status: 'active' },
       { _id: 'q4', title: 'Kubernetes Ingress & TLS Termination', track: 'devops', status: 'active' },
       { _id: 'q5', title: 'Vector Embeddings & Cosine Search', track: 'datascience', status: 'active' },
-      { _id: 'q6', title: 'Idiomatic Colloquial Monologue', track: 'fullstack', status: 'quarantined' }
+      { _id: 'q6', title: 'Idiomatic Colloquial Monologue', track: 'fullstack', status: 'review', difStats: { category: 'C' } }
     ]).map((q, idx) => {
-      // Simulate response distribution matching Category A, B, or C
       const responses = [];
-      const isSevere = idx === 5 || q.status === 'quarantined';
+      const isSevere =
+        q.difStats?.category === 'C' ||
+        q.status === 'quarantined' ||
+        q.status === 'review' ||
+        (q.title && q.title.toLowerCase().includes('idiomatic colloquial'));
 
-      // 40 mock candidates
-      for (let i = 0; i < 40; i++) {
-        const isRef = i % 2 === 0;
-        const totalScore = 50 + (i * 1.2);
-        // If severe item, focal group gets disadvantaged artificially
-        const correctProb = isRef ? 0.85 : (isSevere ? 0.30 : 0.82);
-        responses.push({
-          isCorrect: Math.random() < correctProb,
-          totalScore,
-          group: isRef ? 'reference' : 'focal'
-        });
+      // Deterministic 5-stratum cohort response matrix (6 reference + 6 focal per stratum = 60 responses)
+      const strataScores = [48, 60, 72, 84, 94];
+      for (let s = 0; s < strataScores.length; s++) {
+        const totalScore = strataScores[s];
+        for (let k = 0; k < 6; k++) {
+          const refPass = k < 5 || (s >= 3 && k === 5 && !isSevere);
+          responses.push({
+            isCorrect: refPass,
+            totalScore,
+            group: 'reference'
+          });
+          const focalPass = isSevere ? k === 0 : (k < 5 || (idx % 2 === 0 && s >= 4));
+          responses.push({
+            isCorrect: focalPass,
+            totalScore,
+            group: 'focal'
+          });
+        }
       }
 
       return {
@@ -286,10 +323,11 @@ export const getQuestionsDIFAudit = async (req, res, next) => {
     });
 
     const { summary, results } = batchAnalyzeQuestionsDIF(mockOrRealItems);
+    const sortedResults = [...results].sort((a, b) => Number(Boolean(b.isBiased)) - Number(Boolean(a.isBiased)));
 
     res.status(200).json({
       success: true,
-      data: { summary, questions: results }
+      data: { summary, questions: sortedResults, pagination: paginationMeta }
     });
   } catch (err) {
     next(err);
@@ -313,7 +351,16 @@ export const toggleQuestionQuarantine = async (req, res, next) => {
         prevStatus = question.status;
         question.status = newStatus;
         await question.save();
+        if (question.track) {
+          poolCache.invalidate(question.track);
+        } else {
+          poolCache.invalidateAll();
+        }
+      } else {
+        poolCache.invalidateAll();
       }
+    } else {
+      poolCache.invalidateAll();
     }
 
     // Record audit event
@@ -369,11 +416,22 @@ export const runLLMBiasTest = async (req, res, next) => {
 export const getReviewQueue = async (req, res, next) => {
   try {
     const { status = 'pending' } = req.query;
+    const { limit, cursor, skip } = parsePagination(req.query, 20, 100);
     let items = [];
+    let paginationMeta = { limit, hasMore: false, nextCursor: null };
 
     if (mongoose.connection.readyState === 1) {
       const query = status === 'all' ? {} : { status };
-      items = await ReviewQueueItem.find(query).sort({ createdAt: -1 }).limit(50);
+      if (cursor && mongoose.Types.ObjectId.isValid(cursor)) {
+        query._id = { $lt: cursor };
+      }
+      items = await ReviewQueueItem.find(query)
+        .sort({ _id: -1 })
+        .skip(cursor ? 0 : skip)
+        .limit(limit)
+        .select('_id sessionId questionId candidateId candidateName triggerReason severity originalScore confidenceScore candidateAnswer rubricEvidence status assignedReviewer overriddenScore recruiterNotes resolvedAt createdAt')
+        .lean();
+      paginationMeta = buildPaginationMeta(items, limit, '_id');
     }
 
     // Default sample queue items if empty
@@ -410,7 +468,7 @@ export const getReviewQueue = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      data: { items }
+      data: { items, pagination: paginationMeta }
     });
   } catch (err) {
     next(err);
@@ -558,10 +616,22 @@ export const configureAccessibility = async (req, res, next) => {
  */
 export const getAuditLogs = async (req, res, next) => {
   try {
+    const { limit, cursor, skip } = parsePagination(req.query, 20, 100);
     let logs = [];
+    let paginationMeta = { limit, hasMore: false, nextCursor: null };
 
     if (mongoose.connection.readyState === 1) {
-      logs = await AuditLog.find().sort({ timestamp: -1 }).limit(50);
+      const query = {};
+      if (cursor && mongoose.Types.ObjectId.isValid(cursor)) {
+        query._id = { $lt: cursor };
+      }
+      logs = await AuditLog.find(query)
+        .sort({ _id: -1 })
+        .skip(cursor ? 0 : skip)
+        .limit(limit)
+        .select('_id action performedBy userEmail userRole targetType targetId previousState newState reason ipAddress timestamp createdAt')
+        .lean();
+      paginationMeta = buildPaginationMeta(logs, limit, '_id');
     }
 
     // Default sample logs if empty
@@ -596,7 +666,7 @@ export const getAuditLogs = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      data: { logs }
+      data: { logs, pagination: paginationMeta }
     });
   } catch (err) {
     next(err);

@@ -67,8 +67,7 @@ const evidenceSchema = new mongoose.Schema(
       index: true
     },
     expiresAt: {
-      type: Date,
-      index: true
+      type: Date
     },
     retentionDays: {
       type: Number,
@@ -102,5 +101,10 @@ evidenceSchema.pre('save', function (next) {
   next();
 });
 
+// Compound index for session timeline queries and TTL index for automated data retention
+evidenceSchema.index({ sessionId: 1, createdAt: 1 });
+evidenceSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 export const Evidence = mongoose.model('Evidence', evidenceSchema);
+export const ProctorEvent = Evidence;
 export default Evidence;

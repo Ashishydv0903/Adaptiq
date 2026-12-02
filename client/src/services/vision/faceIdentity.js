@@ -6,22 +6,23 @@
  * - verify(frame, reference): returns Euclidean distance and match boolean against configurable threshold.
  */
 
-import * as faceapi from '@vladmandic/face-api';
 import { calculateEuclideanDistance, averageDescriptors } from './poseMath.js';
 import { proctorConfigs } from '../../config/proctorConfig.js';
 
+let faceapiModule = null;
 let isModelLoaded = false;
 let initPromise = null;
 
 /**
  * Initializes face-api.js networks from local models directory.
+ * Dynamically imports @vladmandic/face-api only after consent.
  *
  * @param {Object} [options]
  * @param {string} [options.modelsUri='/models/face-api']
  * @returns {Promise<boolean>}
  */
 export async function initFaceIdentity({ modelsUri = '/models/face-api' } = {}) {
-  if (isModelLoaded) {
+  if (isModelLoaded && faceapiModule) {
     return true;
   }
   if (initPromise) {
@@ -30,6 +31,8 @@ export async function initFaceIdentity({ modelsUri = '/models/face-api' } = {}) 
 
   initPromise = (async () => {
     try {
+      const faceapi = await import('@vladmandic/face-api');
+      faceapiModule = faceapi;
       await Promise.all([
         faceapi.nets.tinyFaceDetector.loadFromUri(modelsUri),
         faceapi.nets.faceLandmark68Net.loadFromUri(modelsUri),
@@ -40,7 +43,7 @@ export async function initFaceIdentity({ modelsUri = '/models/face-api' } = {}) 
     } catch (err) {
       initPromise = null;
       console.error('Fatal: Failed to load face-api networks:', err);
-      throw new Error(`Face identity models failed to load from ${modelsUri}: ${err.message}`);
+      throw new Error(`Face identity models failed to load from ${modelsUri}: ${err.message}`, { cause: err });
     }
   })();
 
@@ -82,6 +85,7 @@ export async function enrol(frames) {
     throw new Error('Enrolment requires 3 captured face frames.');
   }
 
+  const faceapi = faceapiModule;
   const descriptors = [];
   const detectorOptions = new faceapi.TinyFaceDetectorOptions({
     inputSize: 224,
@@ -157,6 +161,7 @@ export async function verify(
     };
   }
 
+  const faceapi = faceapiModule;
   const detectorOptions = new faceapi.TinyFaceDetectorOptions({
     inputSize: 224,
     scoreThreshold: 0.45

@@ -17,9 +17,11 @@ import {
   getTotalTrackQuestions
 } from '../../config/tracks.js';
 import { sanitizeQuestionForCandidate, getOrSeedQuestionPool } from './helpers.js';
+import { extractTextFromFileBuffer } from '../../services/resume/resumeParser.js';
 import { parseResumeWithLLM } from '../../services/resume/resumeParser.js';
 import { parseJobDescription } from '../../services/jd/jdAnalyzer.js';
 import { calculateEvaluationConfidence } from '../../services/scoring/confidenceScorer.js';
+import { parsePagination, buildPaginationMeta } from '../../utils/pagination.js';
 
 export const startSession = async (req, res, next) => {
   try {
@@ -290,12 +292,24 @@ export const getMySessionHistory = async (req, res, next) => {
       return res.status(200).json({ success: true, data: { sessions: [] } });
     }
 
+    const { limit, cursor, skip } = parsePagination(req.query, 20, 100);
     let sessions = [];
+    let paginationMeta = { limit, hasMore: false, nextCursor: null };
+
     if (mongoose.connection.readyState === 1) {
-      sessions = await AssessmentSession.find({ candidateId })
+      const query = { candidateId };
+      if (cursor && mongoose.Types.ObjectId.isValid(cursor)) {
+        query._id = { $lt: cursor };
+      }
+
+      sessions = await AssessmentSession.find(query)
         .sort({ createdAt: -1 })
-        .limit(10)
-        .select('_id track status isProctored isTargeted targetRole targetCompany abilityTheta percentileScore startedAt completedAt createdAt responses');
+        .skip(cursor ? 0 : skip)
+        .limit(limit)
+        .select('_id track status isProctored isTargeted targetRole targetCompany abilityTheta percentileScore startedAt completedAt createdAt responses._id')
+        .lean();
+
+      paginationMeta = buildPaginationMeta(sessions, limit, '_id');
     }
 
     const formattedSessions = sessions.map((s) => {
@@ -313,6 +327,7 @@ export const getMySessionHistory = async (req, res, next) => {
         targetCompany: s.targetCompany || '',
         score: scoreOutOf100,
         questionsAnswered: s.responses ? s.responses.length : 0,
+        responseIds: s.responses ? s.responses.map((r) => r._id) : [],
         createdAt: s.startedAt || s.createdAt || new Date(),
         completedAt: s.completedAt
       };
@@ -321,7 +336,8 @@ export const getMySessionHistory = async (req, res, next) => {
     res.status(200).json({
       success: true,
       data: {
-        sessions: formattedSessions
+        sessions: formattedSessions,
+        pagination: paginationMeta
       }
     });
   } catch (error) {
@@ -687,7 +703,7 @@ export const startTargetedSession = async (req, res, next) => {
     for (let i = 0; i < resumeLines.length; i++) {
       const line = resumeLines[i];
       // Check for numbered project, bullet point project, or "Project:" / "Title:" headers
-      const match = line.match(/^(?:(?:\d+[\.\)]\s*)|[-•*]\s*)?(?:Project:\s*|Title:\s*)?([A-Za-z0-9\s&–-]{3,45})(?:\s*[:–-]\s*(.*))?$/i);
+      const match = line.match(/^(?:(?:\d+[.)]\s*)|[-•*]\s*)?(?:Project:\s*|Title:\s*)?([A-Za-z0-9\s&–-]{3,45})(?:\s*[:–-]\s*(.*))?$/i);
       if (match) {
         const candidateProj = match[1].trim();
         const lower = candidateProj.toLowerCase();

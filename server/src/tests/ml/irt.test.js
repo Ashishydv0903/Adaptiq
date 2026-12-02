@@ -224,4 +224,57 @@ describe('Item Response Theory (IRT) Engine', () => {
       expect(sHigh).toBeGreaterThan(95.0);
     });
   });
+
+  describe('estimateAbilityMLE & skill-targeted selection', () => {
+    test('Handles empty, all-correct, and all-incorrect response patterns', () => {
+      const empty = estimateAbilityMLE([]);
+      expect(empty.theta).toBe(IRT_DEFAULTS.INITIAL_THETA);
+      expect(empty.converged).toBe(true);
+      expect(empty.iterations).toBe(0);
+
+      const allRight = estimateAbilityMLE([
+        { b: -0.5, a: 1.2, c: 0.25, score: 1 },
+        { b: 0.5, a: 1.4, c: 0.25, score: 1 }
+      ]);
+      expect(allRight.theta).toBeGreaterThan(0.5);
+      expect(allRight.converged).toBe(true);
+
+      const allWrong = estimateAbilityMLE([
+        { b: -0.5, a: 1.2, c: 0, score: 0 },
+        { b: 0.5, a: 1.2, c: 0, score: 0 }
+      ]);
+      expect(allWrong.theta).toBeLessThan(-0.5);
+      expect(allWrong.converged).toBe(true);
+    });
+
+    test('Converges via Newton-Raphson MLE on mixed response patterns', () => {
+      const mixed = [
+        { b: -1.2, a: 1.3, c: 0.0, score: 1 },
+        { b: -0.2, a: 1.5, c: 0.0, score: 1 },
+        { b: 0.4, a: 1.4, c: 0.25, score: 0 },
+        { b: 1.1, a: 1.1, c: 0.0, score: 0 },
+        { b: 0.1, a: 1.6, c: 0.0, score: 1 }
+      ];
+      const est = estimateAbilityMLE(mixed, 0.0);
+      expect(Number.isFinite(est.theta)).toBe(true);
+      expect(est.theta).toBeGreaterThan(-2);
+      expect(est.theta).toBeLessThan(2);
+      expect(est.sem).toBeGreaterThan(0);
+      expect(est.iterations).toBeGreaterThan(0);
+    });
+
+    test('selectNextQuestion filters by targetSkillId when matching candidates exist', () => {
+      const pool = [
+        { id: 'q1', skillId: 'react', b: 0.0, a: 1.2, c: 0 },
+        { id: 'q2', skillId: 'node', b: 0.05, a: 2.0, c: 0 },
+        { id: 'q3', skillId: 'react', b: 0.1, a: 1.1, c: 0 }
+      ];
+      const picked = selectNextQuestion(0.0, pool, ['q1'], {
+        bWindow: 2.0,
+        targetSkillId: 'react'
+      });
+      expect(picked).not.toBeNull();
+      expect(picked.id).toBe('q3');
+    });
+  });
 });

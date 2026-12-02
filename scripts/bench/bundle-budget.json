@@ -1,0 +1,8 @@
+{
+  "updatedAt": "2026-12-01T15:43:41.653Z",
+  "maxRegressionPct": 10,
+  "baselineTotalJsGzipBytes": 1806606,
+  "baselineEntryJsGzipBytes": 38836,
+  "baselineTotalJsGzipKb": 1764.26,
+  "baselineEntryJsGzipKb": 37.93
+}

@@ -14,5 +14,11 @@ export const loginSchema = z.object({
 });
 
 export const refreshTokenSchema = z.object({
-  refreshToken: z.string().min(10, 'Valid refresh token is required')
+  refreshToken: z.string().min(10, 'Valid refresh token is required').max(4096)
 });
+
+export const logoutSchema = z
+  .object({
+    refreshToken: z.string().min(10).max(4096).optional()
+  })
+  .default({});

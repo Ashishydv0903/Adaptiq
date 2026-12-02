@@ -115,5 +115,30 @@ describe('Anti-Cheating & Integrity Proctoring Engine', () => {
       expect(result.isFlaggedForReview).toBe(true);
       expect(result.primaryFlagReason).toBeTruthy();
     });
+
+    test('Handles short paste, typing_anomaly, multiple_faces, time_expired_anomaly, and unknown events', () => {
+      const events = [
+        { eventType: 'multiple_faces' },
+        { eventType: 'paste', metadata: { charCount: 40 } },
+        { eventType: 'typing_anomaly' },
+        { eventType: 'ai_text_risk_indicator', metadata: { aiProbability: 0.55 } },
+        { eventType: 'time_expired_anomaly' },
+        { eventType: 'custom_unknown_event' }
+      ];
+
+      const result = calculateSessionIntegrityScore(events, 100);
+      expect(result.timeline).toHaveLength(6);
+      expect(result.isFlaggedForReview).toBe(true);
+      expect(result.totalDeductions).toBeGreaterThan(20);
+      expect(result.primaryFlagReason).toContain('Multiple faces');
+    });
+
+    test('Sets score-drop primaryFlagReason when cumulative threshold triggers without critical single alert', () => {
+      const events = Array.from({ length: 14 }, () => ({ eventType: 'custom_info_event' }));
+      const result = calculateSessionIntegrityScore(events, 100);
+      expect(result.finalScore).toBe(72);
+      expect(result.isFlaggedForReview).toBe(true);
+      expect(result.primaryFlagReason).toContain('dropped below');
+    });
   });
 });

@@ -63,6 +63,10 @@ describe('Phase R2: Code Execution Route & Controller Integration Tests', () => 
   let mockSessionState;
 
   beforeAll(() => {
+    if (!nock.isActive()) {
+      nock.activate();
+    }
+    nock.enableNetConnect();
     app = createApp();
   });
 

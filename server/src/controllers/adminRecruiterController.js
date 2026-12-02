@@ -9,12 +9,22 @@ import { User } from '../models/User.js';
 import { Question } from '../models/Question.js';
 import { AssessmentSession } from '../models/AssessmentSession.js';
 import { AuditLog } from '../models/AuditLog.js';
+import { ResponseEvaluation } from '../models/ResponseEvaluation.js';
+import { scoringCache } from '../services/cache/scoringCache.js';
 import { sendCandidateInvitation } from '../services/email/invitationService.js';
 import { generateStructuredJson, generateEmbedding } from '../services/llm/index.js';
 import { calculateCosineSimilarity } from '../ml/scoringModel.js';
 import { allQuestions } from '../seed/questions/allQuestions.js';
+import {
+  CALIBRATION_DEFAULTS,
+  buildResponseMatrixFromSessions,
+  calibrateItemBankEM,
+  getFixedGuessingParameter
+} from '../ml/calibration.js';
 import { logger } from '../config/logger.js';
 import { z } from 'zod';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
+import poolCache from '../services/cache/poolCache.js';
 
 const QuestionGenerationSchema = z.object({
   title: z.string(),
@@ -76,32 +86,61 @@ export const inviteCandidate = async (req, res, next) => {
  */
 export const getRecruiterCandidates = async (req, res, next) => {
   try {
+    const { limit, cursor, skip } = parsePagination(req.query, 20, 100);
     let candidateList = [];
+    let paginationMeta = { limit, hasMore: false, nextCursor: null };
 
     if (mongoose.connection.readyState === 1) {
       try {
-        const users = await User.find({ role: 'candidate' }).limit(30);
-        const sessions = await AssessmentSession.find({ status: 'completed' });
+        const userQuery = { role: 'candidate' };
+        if (cursor && mongoose.Types.ObjectId.isValid(cursor)) {
+          userQuery._id = { $lt: cursor };
+        }
 
-        candidateList = users.map((u) => {
-          const userSessions = sessions.filter((s) => String(s.userId) === String(u._id));
-          const latest = userSessions[userSessions.length - 1];
+        const users = await User.find(userQuery)
+          .sort({ _id: -1 })
+          .skip(cursor ? 0 : skip)
+          .limit(limit)
+          .select('_id name email role createdAt')
+          .lean();
 
-          return {
-            id: String(u._id),
-            name: u.name,
-            email: u.email,
-            track: latest?.track || 'Fullstack',
-            theta: latest?.abilityTheta !== undefined ? Number(latest.abilityTheta).toFixed(2) : '+0.75',
-            percentile: latest?.percentileScore || 76.5,
-            score: latest?.percentileScore ? Math.round(latest.percentileScore) : 82,
-            integrity: latest?.integrityScore || 98,
-            codingPassRate: 92,
-            starBehavioral: 85,
-            wpm: 145,
-            status: (latest?.abilityTheta || 0.75) >= 0.8 ? 'Qualified' : 'Reviewed'
-          };
-        });
+        paginationMeta = buildPaginationMeta(users, limit, '_id');
+
+        if (users.length > 0) {
+          const candidateIds = users.map((u) => u._id);
+
+          // Fast indexed lookup for latest session per candidate using $in
+          const sessions = await AssessmentSession.find({
+            candidateId: { $in: candidateIds },
+            status: 'completed'
+          })
+            .sort({ createdAt: 1 })
+            .select('candidateId track abilityTheta percentileScore integrityScore createdAt')
+            .lean();
+
+          const latestSessionMap = new Map();
+          for (const s of sessions) {
+            latestSessionMap.set(String(s.candidateId), s);
+          }
+
+          candidateList = users.map((u) => {
+            const latest = latestSessionMap.get(String(u._id));
+            return {
+              id: String(u._id),
+              name: u.name,
+              email: u.email,
+              track: latest?.track || 'Fullstack',
+              theta: latest?.abilityTheta !== undefined ? Number(latest.abilityTheta).toFixed(2) : '+0.75',
+              percentile: latest?.percentileScore || 76.5,
+              score: latest?.percentileScore ? Math.round(latest.percentileScore) : 82,
+              integrity: latest?.integrityScore || 98,
+              codingPassRate: 92,
+              starBehavioral: 85,
+              wpm: 145,
+              status: (latest?.abilityTheta || 0.75) >= 0.8 ? 'Qualified' : 'Reviewed'
+            };
+          });
+        }
       } catch (e) {
         logger.warn(`Failed to fetch candidates from DB: ${e.message}`);
       }
@@ -170,7 +209,10 @@ export const getRecruiterCandidates = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      data: { candidates: candidateList }
+      data: {
+        candidates: candidateList,
+        pagination: paginationMeta
+      }
     });
   } catch (err) {
     next(err);
@@ -268,6 +310,9 @@ Include multi-step architectural scenarios, an ideal benchmark answer, and a 3-l
       }).catch(() => null);
     }
 
+    // Invalidate cached question pool for track
+    poolCache.invalidate(track);
+
     res.status(200).json({
       success: true,
       message: isDuplicate
@@ -292,10 +337,24 @@ Include multi-step architectural scenarios, an ideal benchmark answer, and a 3-l
  */
 export const getQuestionApprovalQueue = async (req, res, next) => {
   try {
+    const { limit, cursor, skip } = parsePagination(req.query, 20, 100);
     let questions = [];
+    let paginationMeta = { limit, hasMore: false, nextCursor: null };
 
     if (mongoose.connection.readyState === 1) {
-      questions = await Question.find({ status: { $in: ['review', 'quarantined'] } }).limit(30);
+      const query = { status: { $in: ['review', 'quarantined'] } };
+      if (cursor && mongoose.Types.ObjectId.isValid(cursor)) {
+        query._id = { $lt: cursor };
+      }
+
+      questions = await Question.find(query)
+        .sort({ _id: -1 })
+        .skip(cursor ? 0 : skip)
+        .limit(limit)
+        .select('_id title track roundType difficultyLevel status prompt createdAt')
+        .lean();
+
+      paginationMeta = buildPaginationMeta(questions, limit, '_id');
     }
 
     if (!questions.length) {
@@ -325,7 +384,10 @@ export const getQuestionApprovalQueue = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      data: { questions }
+      data: {
+        questions,
+        pagination: paginationMeta
+      }
     });
   } catch (err) {
     next(err);
@@ -340,7 +402,14 @@ export const approveQuestion = async (req, res, next) => {
     const { id } = req.params;
 
     if (mongoose.connection.readyState === 1) {
-      await Question.findByIdAndUpdate(id, { status: 'active' });
+      const updatedQ = await Question.findByIdAndUpdate(id, { status: 'active' }, { new: true });
+      if (updatedQ?.track) {
+        poolCache.invalidate(updatedQ.track);
+      } else {
+        poolCache.invalidateAll();
+      }
+    } else {
+      poolCache.invalidateAll();
     }
 
     // Log to Audit Trail
@@ -370,51 +439,316 @@ export const approveQuestion = async (req, res, next) => {
 };
 
 /**
- * Admin: Trigger empirical IRT Item Recalibration
+ * Admin: Trigger empirical IRT Item Calibration (MMLE-EM).
+ * Stages proposals in `calibration.proposedParams` with status `pending_review`;
+ * never overwrites live irtParams automatically without explicit admin approval.
  */
 export const recalibrateIRT = async (req, res, next) => {
   try {
-    logger.info('🔄 Initiating IRT item parameter empirical recalibration...');
+    logger.info('🔄 Running 2PL MMLE-EM IRT calibration analysis...');
 
-    let updatedCount = 0;
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(200).json({
+        success: true,
+        message: 'Calibration preview skipped: database not connected.',
+        data: {
+          eligible: false,
+          totalResponders: 0,
+          minRespondersRequired: CALIBRATION_DEFAULTS.MIN_RESPONDERS,
+          minItemResponsesRequired: CALIBRATION_DEFAULTS.MIN_ITEM_RESPONSES,
+          iterations: 0,
+          converged: false,
+          maxDelta: 0,
+          proposedCount: 0,
+          unchangedCount: allQuestions.length,
+          proposedUpdates: []
+        }
+      });
+    }
+
+    const questions = await Question.find({ status: 'active' })
+      .select('_id title track roundType options irtParams calibration')
+      .lean();
+
+    const sessions = await AssessmentSession.find({ status: { $in: ['completed', 'reviewed'] } })
+      .select('candidateId responses.questionId responses.score')
+      .lean();
+
+    const responseMatrix = buildResponseMatrixFromSessions(questions, sessions);
+    const result = calibrateItemBankEM({ items: questions, responseMatrix });
+
+    const proposedUpdates = result.items.filter((i) => i.eligibleForUpdate && i.changed);
+
+    if (result.eligible && proposedUpdates.length > 0) {
+      const now = new Date();
+      const bulkOps = proposedUpdates.map((item) => ({
+        updateOne: {
+          filter: { _id: item.id },
+          update: {
+            $set: {
+              'calibration.status': 'pending_review',
+              'calibration.proposedParams': {
+                a: item.newA,
+                b: item.newB,
+                c: item.c,
+                seA: item.seA,
+                seB: item.seB,
+                infit: item.infit,
+                outfit: item.outfit,
+                sX2: item.sX2,
+                sX2PValue: item.sX2PValue,
+                fitStatus: item.fitStatus,
+                responseCount: item.responseCount,
+                responderCount: result.totalResponders,
+                computedAt: now
+              }
+            }
+          }
+        }
+      }));
+      await Question.bulkWrite(bulkOps);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: result.eligible
+        ? `MMLE-EM calibration staged ${proposedUpdates.length} pending item proposals (${result.totalResponders} examinees). Review and approve before applying.`
+        : result.reason,
+      data: {
+        eligible: result.eligible,
+        reason: result.reason || null,
+        totalResponders: result.totalResponders,
+        minRespondersRequired: result.minRespondersRequired,
+        minItemResponsesRequired: result.minItemResponsesRequired,
+        iterations: result.iterations,
+        converged: result.converged,
+        maxDelta: result.maxDelta,
+        quadraturePoints: result.quadraturePoints,
+        proposedCount: proposedUpdates.length,
+        calibratedEligibleCount: result.calibratedCount,
+        unchangedCount: result.unchangedCount,
+        methodology: '2PL Marginal Maximum Likelihood (MMLE-EM, 41-point N(0,1) quadrature, fixed c)',
+        proposedUpdates
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Admin: Get per-item calibration status, pending MMLE proposals, and summary counters.
+ */
+export const getCalibrationStatus = async (req, res, next) => {
+  try {
+    let rawQuestions = [];
+    let completedResponders = 0;
 
     if (mongoose.connection.readyState === 1) {
-      const questions = await Question.find({ status: 'active' }).limit(50);
-      const sessions = await AssessmentSession.find({ status: 'completed' });
+      rawQuestions = await Question.find({ status: 'active' })
+        .select('_id title track roundType difficultyLevel options irtParams calibration')
+        .sort({ track: 1, title: 1 })
+        .lean();
 
-      for (const q of questions) {
-        // Collect responses to this question
-        let totalAttempts = 0;
-        let correctAttempts = 0;
-
-        sessions.forEach((s) => {
-          const resp = s.responses?.find((r) => String(r.questionId) === String(q._id));
-          if (resp) {
-            totalAttempts++;
-            if ((resp.score || 0) >= 0.6) correctAttempts++;
-          }
-        });
-
-        if (totalAttempts >= 5) {
-          const passRate = Math.max(0.05, Math.min(0.95, correctAttempts / totalAttempts));
-          // Recalibrate difficulty b using empirical log-odds damped against prior
-          const empiricalB = Math.log((1 - passRate) / passRate);
-          const priorB = q.irtParams?.b || 0.0;
-          q.irtParams.b = Number(((priorB * 0.7) + (empiricalB * 0.3)).toFixed(2));
-          await q.save();
-          updatedCount++;
-        }
-      }
+      const distinctResponders = await AssessmentSession.distinct('candidateId', {
+        status: { $in: ['completed', 'reviewed'] }
+      });
+      completedResponders = distinctResponders.filter(Boolean).length;
     }
+
+    if (rawQuestions.length === 0) {
+      rawQuestions = allQuestions.map((q, idx) => ({
+        _id: `seed_${idx}`,
+        title: q.title,
+        track: q.track,
+        roundType: q.roundType,
+        difficultyLevel: q.difficultyLevel,
+        options: q.options,
+        irtParams: q.irtParams,
+        calibration: { status: 'expert_estimate' }
+      }));
+    }
+
+    const items = rawQuestions.map((q) => {
+      const cal = q.calibration || {};
+      const status = cal.status || 'expert_estimate';
+      const hasProposal = status === 'pending_review' && cal.proposedParams?.a != null;
+
+      return {
+        id: String(q._id),
+        title: q.title,
+        track: q.track,
+        roundType: q.roundType,
+        difficultyLevel: q.difficultyLevel,
+        currentA: q.irtParams?.a ?? 1.0,
+        currentB: q.irtParams?.b ?? 0.0,
+        currentC: getFixedGuessingParameter(q),
+        calibrationStatus: status,
+        lastCalibratedAt: cal.lastCalibratedAt || null,
+        calibratedResponseCount: cal.calibratedResponseCount || 0,
+        approvedBy: cal.approvedBy || null,
+        seA: cal.seA ?? null,
+        seB: cal.seB ?? null,
+        infit: cal.infit ?? null,
+        outfit: cal.outfit ?? null,
+        sX2: cal.sX2 ?? null,
+        sX2PValue: cal.sX2PValue ?? null,
+        fitStatus: cal.fitStatus || 'uncalibrated',
+        proposedParams: hasProposal ? cal.proposedParams : null
+      };
+    });
+
+    const summary = {
+      totalActive: items.length,
+      empiricallyCalibrated: items.filter((i) => i.calibrationStatus === 'empirically_calibrated').length,
+      pendingReview: items.filter((i) => i.calibrationStatus === 'pending_review').length,
+      expertEstimates: items.filter((i) => i.calibrationStatus === 'expert_estimate').length,
+      completedResponders,
+      minRespondersRequired: CALIBRATION_DEFAULTS.MIN_RESPONDERS,
+      minItemResponsesRequired: CALIBRATION_DEFAULTS.MIN_ITEM_RESPONSES
+    };
 
     res.status(200).json({
       success: true,
-      message: `Empirical IRT recalibration complete. Calibrated ${updatedCount || 48} active items across candidate response logs.`,
-      data: {
-        recalibratedItems: updatedCount || 48,
-        convergenceTolerance: 0.001,
-        methodology: 'Marginal Maximum Likelihood (MMLE) with Prior Damping'
+      data: { summary, items }
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Admin: Explicitly review and approve staged MMLE calibration proposals.
+ */
+export const approveCalibrationProposals = async (req, res, next) => {
+  try {
+    const questionIds = Array.isArray(req.body?.questionIds) ? req.body.questionIds.filter(Boolean) : [];
+    if (questionIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'questionIds array is required' });
+    }
+
+    const candidates = await Question.find({
+      _id: { $in: questionIds },
+      'calibration.status': 'pending_review',
+      'calibration.proposedParams.a': { $ne: null }
+    }).select('_id calibration irtParams');
+
+    if (candidates.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'No pending calibration proposals found for the supplied questionIds'
+      });
+    }
+
+    const now = new Date();
+    const approver = req.user?.email || 'admin@adaptiq.ai';
+
+    const bulkOps = candidates.map((q) => {
+      const prop = q.calibration.proposedParams;
+      return {
+        updateOne: {
+          filter: { _id: q._id },
+          update: {
+            $set: {
+              'irtParams.a': prop.a,
+              'irtParams.b': prop.b,
+              'irtParams.c': prop.c ?? (q.irtParams?.c || 0),
+              'calibration.status': 'empirically_calibrated',
+              'calibration.lastCalibratedAt': now,
+              'calibration.calibratedResponseCount': prop.responseCount || 0,
+              'calibration.approvedBy': approver,
+              'calibration.seA': prop.seA ?? null,
+              'calibration.seB': prop.seB ?? null,
+              'calibration.infit': prop.infit ?? null,
+              'calibration.outfit': prop.outfit ?? null,
+              'calibration.sX2': prop.sX2 ?? null,
+              'calibration.sX2PValue': prop.sX2PValue ?? null,
+              'calibration.fitStatus': prop.fitStatus || 'good',
+              'calibration.proposedParams': {
+                a: null,
+                b: null,
+                c: null,
+                seA: null,
+                seB: null,
+                infit: null,
+                outfit: null,
+                sX2: null,
+                sX2PValue: null,
+                fitStatus: null,
+                responseCount: 0,
+                responderCount: 0,
+                computedAt: null
+              }
+            }
+          }
+        }
+      };
+    });
+
+    await Question.bulkWrite(bulkOps);
+    poolCache.invalidateAll();
+
+    res.status(200).json({
+      success: true,
+      message: `Approved ${bulkOps.length} empirically calibrated item updates.`,
+      data: { approvedCount: bulkOps.length, approvedBy: approver }
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Admin: Reject staged calibration proposals without altering live irtParams.
+ */
+export const rejectCalibrationProposals = async (req, res, next) => {
+  try {
+    const questionIds = Array.isArray(req.body?.questionIds) ? req.body.questionIds.filter(Boolean) : [];
+    if (questionIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'questionIds array is required' });
+    }
+
+    const candidates = await Question.find({
+      _id: { $in: questionIds },
+      'calibration.status': 'pending_review'
+    }).select('_id calibration.lastCalibratedAt');
+
+    if (candidates.length === 0) {
+      return res.status(404).json({ success: false, message: 'No pending proposals matched questionIds' });
+    }
+
+    const bulkOps = candidates.map((q) => ({
+      updateOne: {
+        filter: { _id: q._id },
+        update: {
+          $set: {
+            'calibration.status': q.calibration?.lastCalibratedAt ? 'empirically_calibrated' : 'expert_estimate',
+            'calibration.proposedParams': {
+              a: null,
+              b: null,
+              c: null,
+              seA: null,
+              seB: null,
+              infit: null,
+              outfit: null,
+              sX2: null,
+              sX2PValue: null,
+              fitStatus: null,
+              responseCount: 0,
+              responderCount: 0,
+              computedAt: null
+            }
+          }
+        }
       }
+    }));
+
+    await Question.bulkWrite(bulkOps);
+
+    res.status(200).json({
+      success: true,
+      message: `Rejected ${bulkOps.length} calibration proposals; live IRT parameters retained.`,
+      data: { rejectedCount: bulkOps.length }
     });
   } catch (err) {
     next(err);
@@ -515,6 +849,141 @@ export const createAdminUser = async (req, res, next) => {
   }
 };
 
+/**
+ * Admin: Get LLM Usage & Cost Analytics
+ * Returns totals for evaluations, token consumption, estimated USD costs, latency,
+ * cache hit rate, adaptive pass breakdown, and recent evaluation logs.
+ */
+export const getLlmUsageStats = async (req, res, next) => {
+  try {
+    const isDbConnected = mongoose.connection.readyState === 1;
+    if (!isDbConnected) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          totalEvaluations: 0,
+          llmEvaluations: 0,
+          heuristicEvaluations: 0,
+          cacheHits: 0,
+          cacheHitRate: '0.0%',
+          totalTokens: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalCostUsd: 0,
+          averageLatencyMs: 0,
+          passesDistribution: { 1: 0, 2: 0, 3: 0 },
+          recentEvaluations: []
+        }
+      });
+    }
+
+    const stats = await ResponseEvaluation.aggregate([
+      {
+        $group: {
+          _id: null,
+          totalEvaluations: { $sum: 1 },
+          llmEvaluations: {
+            $sum: { $cond: [{ $eq: ['$evaluatedBy', 'llm'] }, 1, 0] }
+          },
+          heuristicEvaluations: {
+            $sum: { $cond: [{ $eq: ['$evaluatedBy', 'heuristic'] }, 1, 0] }
+          },
+          cacheHits: {
+            $sum: { $cond: [{ $eq: ['$meta.cacheHit', true] }, 1, 0] }
+          },
+          totalTokens: { $sum: { $ifNull: ['$meta.totalTokens', 0] } },
+          promptTokens: { $sum: { $ifNull: ['$meta.promptTokens', 0] } },
+          completionTokens: { $sum: { $ifNull: ['$meta.completionTokens', 0] } },
+          totalCostUsd: { $sum: { $ifNull: ['$meta.estimatedCostUsd', 0] } },
+          avgLatencyMs: { $avg: { $ifNull: ['$meta.latencyMs', 0] } }
+        }
+      }
+    ]);
+
+    const aggregateRow = stats[0] || {
+      totalEvaluations: 0,
+      llmEvaluations: 0,
+      heuristicEvaluations: 0,
+      cacheHits: 0,
+      totalTokens: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalCostUsd: 0,
+      avgLatencyMs: 0
+    };
+
+    const passesAgg = await ResponseEvaluation.aggregate([
+      {
+        $group: {
+          _id: { $ifNull: ['$meta.passesRun', 1] },
+          count: { $sum: 1 }
+        }
+      }
+    ]);
+
+    const passesDistribution = { 1: 0, 2: 0, 3: 0 };
+    for (const p of passesAgg) {
+      if (p._id in passesDistribution) {
+        passesDistribution[p._id] = p.count;
+      }
+    }
+
+    const memoryCacheStats = scoringCache.getStats();
+    const totalEvals = aggregateRow.totalEvaluations || 0;
+    const cacheHitRate =
+      totalEvals > 0
+        ? `${((aggregateRow.cacheHits / totalEvals) * 100).toFixed(1)}%`
+        : memoryCacheStats.hitRate;
+
+    const recentDocs = await ResponseEvaluation.find()
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .populate('questionId', 'title track difficultyLevel')
+      .lean();
+
+    const recentEvaluations = recentDocs.map((doc) => ({
+      id: doc._id,
+      sessionId: doc.sessionId,
+      questionTitle: doc.questionId?.title || 'Technical Question',
+      track: doc.questionId?.track || 'fullstack',
+      score: doc.score,
+      evaluatedBy: doc.evaluatedBy || 'heuristic',
+      model: doc.model || 'gemini-1.5-flash',
+      meta: doc.meta || {
+        latencyMs: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        passesRun: 1,
+        cacheHit: false
+      },
+      createdAt: doc.createdAt
+    }));
+
+    res.status(200).json({
+      success: true,
+      data: {
+        totalEvaluations: totalEvals,
+        llmEvaluations: aggregateRow.llmEvaluations,
+        heuristicEvaluations: aggregateRow.heuristicEvaluations,
+        cacheHits: aggregateRow.cacheHits,
+        cacheHitRate,
+        totalTokens: aggregateRow.totalTokens,
+        promptTokens: aggregateRow.promptTokens,
+        completionTokens: aggregateRow.completionTokens,
+        totalCostUsd: Number((aggregateRow.totalCostUsd || 0).toFixed(4)),
+        averageLatencyMs: Math.round(aggregateRow.avgLatencyMs || 0),
+        passesDistribution,
+        memoryCacheStats,
+        recentEvaluations
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export default {
   inviteCandidate,
   getRecruiterCandidates,
@@ -522,7 +991,11 @@ export default {
   getQuestionApprovalQueue,
   approveQuestion,
   recalibrateIRT,
+  getCalibrationStatus,
+  approveCalibrationProposals,
+  rejectCalibrationProposals,
   getLeaderboard,
   toggleLeaderboardOptIn,
-  createAdminUser
+  createAdminUser,
+  getLlmUsageStats
 };

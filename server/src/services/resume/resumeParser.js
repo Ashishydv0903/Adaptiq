@@ -319,7 +319,7 @@ function getDeterministicResumeFallback(resumeText = '') {
     }
 
     if (inProjectSection) {
-      const projectMatch = line.match(/^(\d+[\.\)]\s*|[-•*]\s*|\bProject:\s*)([A-Za-z0-9\s&–-]+)/i);
+      const projectMatch = line.match(/^(\d+[.)]\s*|[-•*]\s*|\bProject:\s*)([A-Za-z0-9\s&–-]+)/i);
       if (
         projectMatch &&
         projectMatch[2].trim().length > 3 &&

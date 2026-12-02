@@ -102,6 +102,46 @@ describe('Auth & Role Authorization API', () => {
       );
       expect(res.body.data.user.role).toBe('candidate');
     });
+
+    test('Successfully registers a new recruiter user when role is "recruiter"', async () => {
+      const mockRecruiter = {
+        _id: '64b0f0000000000000000002',
+        name: 'Jane Recruiter',
+        email: 'jane.recruiter@adaptiq.ai',
+        role: 'recruiter',
+        refreshTokens: [],
+        save: jest.fn().mockResolvedValue(true),
+        generateAccessToken: () =>
+          jwt.sign(
+            { id: '64b0f0000000000000000002', email: 'jane.recruiter@adaptiq.ai', role: 'recruiter', name: 'Jane Recruiter' },
+            env.JWT_SECRET,
+            { expiresIn: '1h' }
+          ),
+        generateRefreshToken: () =>
+          jwt.sign({ id: '64b0f0000000000000000002', type: 'refresh' }, env.JWT_REFRESH_SECRET, { expiresIn: '7d' })
+      };
+
+      jest.spyOn(User, 'findOne').mockResolvedValueOnce(null);
+      const createSpy = jest.spyOn(User, 'create').mockResolvedValueOnce(mockRecruiter);
+
+      const res = await request(app)
+        .post('/api/auth/register')
+        .send({
+          name: 'Jane Recruiter',
+          email: 'jane.recruiter@adaptiq.ai',
+          password: 'Password123!',
+          role: 'recruiter'
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          role: 'recruiter'
+        })
+      );
+      expect(res.body.data.user.role).toBe('recruiter');
+    });
   });
 
   describe('POST /api/auth/login', () => {

@@ -2,13 +2,15 @@
 
 > **Production-Style MERN Platform with Item Response Theory (IRT), Explainable AI (XAI), Algorithmic Fairness & EEOC Audit, Skill-Gap Graphology, Real Computer Vision Proctoring, and Sandboxed Code Execution.**
 
+[![CI](https://github.com/Ashishydv0903/Adaptiq/actions/workflows/ci.yml/badge.svg)](https://github.com/Ashishydv0903/Adaptiq/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/badge/Node.js-20.x%20LTS-green.svg)](https://nodejs.org/)
 [![React](https://img.shields.io/badge/React-18.3-blue.svg)](https://react.dev/)
 [![Express](https://img.shields.io/badge/Express-4.19-lightgrey.svg)](https://expressjs.com/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-7.0-brightgreen.svg)](https://www.mongodb.com/)
 [![Vite](https://img.shields.io/badge/Vite-5.4-purple.svg)](https://vitejs.dev/)
-[![Tests](https://img.shields.io/badge/Tests-Vitest%2062%20passed%20%7C%20Jest%2030%2B%20passed-success.svg)](https://jestjs.io/)
-[![Playwright](https://img.shields.io/badge/E2E-Playwright-orange.svg)](https://playwright.dev/)
+[![Tests](https://img.shields.io/badge/Tests-Jest%20325%20passed%20%7C%20Vitest%2081%20passed-success.svg)](https://jestjs.io/)
+[![Coverage](https://img.shields.io/badge/Coverage-ML%20%26%20Scoring%20%E2%89%A580%25%20%7C%20Hooks%20%E2%89%A570%25-brightgreen.svg)](.github/workflows/ci.yml)
+[![Playwright](https://img.shields.io/badge/E2E-Playwright%20Smoke-orange.svg)](https://playwright.dev/)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
@@ -128,3 +130,11 @@ Detailed architectural diagrams, sequence flows, and sub-systems are documented 
 ## 🎓 Viva & Technical Defense Guide
 
 Comprehensive viva defense materials, examiner question breakdowns, and live demonstration scripts are documented in [docs/VIVA.md](file:///C:/Users/Ashish%20Yadav/.gemini/antigravity/scratch/adaptiq/docs/VIVA.md).
+
+---
+
+## 🚀 Production Operations, Load Testing & Docker Deployment
+
+- **One-Command Docker Stack**: Deploy `app` + `mongo` (plus optional `redis` profile) using [docker-compose.yml](docker-compose.yml) and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **200-VU Load Test Benchmark**: Measured concurrency and bottleneck fixes are documented in [docs/LOAD_TEST.md](docs/LOAD_TEST.md) (`scripts/load/k6-interview.js`).
+- **Observability**: Structured Pino JSON logs (`X-Request-Id`), Prometheus `/metrics`, and importable Grafana panels in [docs/grafana-dashboard.json](docs/grafana-dashboard.json).

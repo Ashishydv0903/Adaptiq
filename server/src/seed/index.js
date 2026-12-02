@@ -6,12 +6,43 @@ import { comprehensiveSkills } from './skillsData.js';
 import { sampleResources } from './sampleResources.js';
 import { allQuestions } from './questions/allQuestions.js';
 import { sampleUsers } from './sampleUsers.js';
+import poolCache from '../services/cache/poolCache.js';
 
-export const seedDatabase = async () => {
+/**
+ * Maps seeded questions to persisted Skill ObjectIds and throws in non-production
+ * if any question references a missing or unknown skillSlug.
+ */
+export function mapQuestionsWithSkillIds(
+  questions,
+  skillMap,
+  { strict = process.env.NODE_ENV !== 'production' } = {}
+) {
+  return questions.map((q, index) => {
+    const slug = q.skillSlug;
+    const skillId = slug ? skillMap.get(slug) : null;
+    if (!skillId) {
+      const msg = `Unknown or missing skillSlug "${slug || '<empty>'}" on question "${q.title || `#${index}`}" (track=${q.track || 'unknown'})`;
+      if (strict) {
+        throw new Error(msg);
+      }
+      logger.warn(`⚠️ ${msg}`);
+    }
+    const { skillSlug, ...rest } = q;
+    return {
+      ...rest,
+      skillId: skillId || null,
+      skills: skillId ? [skillId] : []
+    };
+  });
+}
+
+export const seedDatabase = async ({ useExistingConnection = false } = {}) => {
   try {
-    logger.info('🌱 Starting AdaptIQ database seed (80+ skills & 150+ questions)...');
-    await mongoose.connect(env.MONGO_URI);
-    logger.info(`Connected to DB: ${env.MONGO_URI}`);
+    logger.info('🌱 Starting AdaptIQ database seed (80+ skills & 400+ questions)...');
+    if (!useExistingConnection) {
+      await mongoose.connect(env.MONGO_URI);
+      logger.info(`Connected to DB: ${env.MONGO_URI}`);
+    }
 
     // Clear existing collections
     await User.deleteMany({});
@@ -48,25 +79,24 @@ export const seedDatabase = async () => {
         }
       }
     }
-    logger.info('✅ Populated prerequisite DAG relationships for 80+ skills');
+    logger.info('✅ Populated prerequisite DAG relationships for skills');
 
     // 2. Seed Admin-Maintained Learning Resources
-    const resourcesToInsert = sampleResources.map((r) => ({
-      ...r,
-      skillId: skillMap.get(r.skillSlug) || null
-    }));
+    const resourcesToInsert = sampleResources.map((r) => {
+      const skillId = skillMap.get(r.skillSlug) || null;
+      if (!skillId && process.env.NODE_ENV !== 'production') {
+        throw new Error(`Unknown skillSlug "${r.skillSlug}" on resource "${r.title}"`);
+      }
+      return {
+        ...r,
+        skillId
+      };
+    });
     const createdResources = await Resource.insertMany(resourcesToInsert);
     logger.info(`✅ Seeded ${createdResources.length} curated admin learning resources`);
 
-    // 3. Seed Questions with mapped Skill ObjectIds
-    const questionsToInsert = allQuestions.map((q) => {
-      const skillId = skillMap.get(q.skillSlug);
-      const { skillSlug, ...rest } = q;
-      return {
-        ...rest,
-        skills: skillId ? [skillId] : []
-      };
-    });
+    // 3. Seed Questions with mapped Skill ObjectIds (strict validation in non-production)
+    const questionsToInsert = mapQuestionsWithSkillIds(allQuestions, skillMap);
 
     const createdQuestions = await Question.insertMany(questionsToInsert);
     logger.info(`✅ Seeded ${createdQuestions.length} comprehensive questions across 5 role tracks:`);
@@ -82,8 +112,13 @@ export const seedDatabase = async () => {
     }
     logger.info(`✅ Seeded ${sampleUsers.length} default users (Admin, Recruiter, Candidate)`);
 
+    // Invalidate cached question pool and skill taxonomy after database re-seed
+    poolCache.invalidateAll();
+    poolCache.invalidateSkillTaxonomy();
+    poolCache.invalidateSkillGraph();
+
     logger.info('🎉 AdaptIQ Database seeding completed successfully!');
-    if (process.argv[1] && process.argv[1].endsWith('index.js')) {
+    if (!useExistingConnection && process.argv[1] && process.argv[1].endsWith('index.js')) {
       await mongoose.disconnect();
       process.exit(0);
     }

@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   AlertOctagon,
   Eye,
+  EyeOff,
   Film,
   Camera,
   Layers,
@@ -44,6 +45,7 @@ export const PostSessionReview = () => {
   const [isSubmittingAction, setIsSubmittingAction] = useState(false);
   const [tuningData, setTuningData] = useState(null);
   const [actionSuccessMsg, setActionSuccessMsg] = useState('');
+  const [unblurredSnapshotKeys, setUnblurredSnapshotKeys] = useState({});
 
   const scrubTimerRef = useRef(null);
 
@@ -393,11 +395,45 @@ export const PostSessionReview = () => {
                   Your browser does not support the video tag.
                 </video>
               ) : currentEvent.snapshot ? (
-                <img
-                  src={currentEvent.snapshot}
-                  alt="Infraction Snapshot"
-                  className="w-full h-full object-contain"
-                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setUnblurredSnapshotKeys((prev) => ({
+                      ...prev,
+                      [selectedEventIndex]: !prev[selectedEventIndex]
+                    }))
+                  }
+                  className="relative w-full h-full flex items-center justify-center focus:outline-none"
+                >
+                  <img
+                    src={currentEvent.snapshot}
+                    alt="Infraction Snapshot"
+                    width={640}
+                    height={360}
+                    loading="lazy"
+                    decoding="async"
+                    className={`w-full h-full object-contain transition-all duration-300 ${
+                      unblurredSnapshotKeys[selectedEventIndex]
+                        ? 'blur-none scale-100'
+                        : 'blur-md scale-105 opacity-75'
+                    }`}
+                  />
+                  {!unblurredSnapshotKeys[selectedEventIndex] ? (
+                    <div className="absolute inset-0 bg-[#071322]/55 backdrop-blur-sm flex flex-col items-center justify-center gap-1.5 text-center p-4">
+                      <Eye className="w-6 h-6 text-amber-300" />
+                      <span className="text-xs font-bold text-white">
+                        Privacy-Blurred Evidence Snapshot
+                      </span>
+                      <span className="text-[11px] text-slate-300">
+                        Click to reveal image for recruiter review
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="absolute top-2 right-2 px-2 py-1 rounded bg-black/75 text-[10px] font-semibold text-white flex items-center gap-1">
+                      <EyeOff className="w-3 h-3" /> Click to blur
+                    </span>
+                  )}
+                </button>
               ) : (
                 <div className="text-center text-slate-400 space-y-1">
                   <Camera className="w-8 h-8 mx-auto opacity-50" />

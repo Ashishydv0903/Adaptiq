@@ -21,6 +21,16 @@ import { calculateSpeechMetrics, STANDARD_FILLER_WORDS } from '../../services/sp
 import { transcribeAudioBuffer } from '../../services/speech/whisperService.js';
 
 describe('Coding Round & Voice Mode Engine', () => {
+  beforeAll(() => {
+    if (!nock.isActive()) nock.activate();
+    nock.enableNetConnect();
+  });
+
+  afterAll(() => {
+    nock.cleanAll();
+    nock.restore();
+  });
+
   // 1. JUDGE0 EXECUTION & TEST CASES
   describe('Judge0 Multi-Language Execution & Test Cases', () => {
     const JUDGE0_BASE_URL = env.JUDGE0_API_URL || 'http://localhost:2358';

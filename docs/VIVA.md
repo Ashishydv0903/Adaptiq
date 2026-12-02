@@ -18,7 +18,7 @@ This guide prepares the engineering team for project defense, live examiner demo
    - Highlight the **SHAP Feature Attribution Waterfall** ($\sum \phi_i = f(x) - E[f(x)]$).
    - Point out **Counterfactual Guidance** ("Covering distributed caching would yield +12 points").
    - Point out the **"Verified Quote"** badge proving evidence was extracted verbatim from candidate input.
-5. **Skill Graph Taxonomy**: Navigate to `/skills/graph` to showcase the interactive 84-node DAG taxonomy with prerequisite edges, mastery coloring (Green $\ge 70\%$, Amber 40-69%, Red $< 40\%$), and category filtering.
+5. **Skill Graph Taxonomy**: Navigate to `/skills/graph` to showcase the interactive 83-node DAG taxonomy (98 prerequisite edges, 420 linked questions across 5 role tracks at 84 per track) with mastery coloring (Green $\ge 70\%$, Amber 40-69%, Red $< 40\%$), and category filtering.
 
 ### Act 2: Recruiter Operations & Live Proctoring
 1. **Login**: Sign in with `recruiter@adaptiq.ai` / `Recruiter@123456`.
@@ -32,7 +32,7 @@ This guide prepares the engineering team for project defense, live examiner demo
 ### Act 3: Admin Governance, MMLE Recalibration & EEOC Fairness
 1. **Login**: Sign in with `admin@adaptiq.ai` / `Admin@123456`.
 2. **Question Studio Approval Queue**: Show pending AI-generated questions with embedding duplicate detection. Click **"Approve & Promote"** to promote into the active pool.
-3. **IRT Recalibration**: Trigger **"Recalibrate Item Bank"** to execute Marginal Maximum Likelihood Estimation (MMLE) with prior damping over candidate response logs.
+3. **IRT Recalibration & Review Gate**: Open the **IRT Calibration** tab (or run `npm run calibrate`) to execute 2PL MMLE-EM calibration (41-point $N(0,1)$ quadrature, fixed $c=0.25$ for 4-option MCQs and $0$ otherwise, bounds $a \in [0.3, 3.0]$, $b \in [-4, 4]$, convergence tolerance $10^{-4}$). Note clearly that **all 420 seeded items currently begin as `expert_estimate` (0 items empirically calibrated on real operational candidate data yet)**; items only stage `pending_review` updates once `>= 200` examinees and `>= 30` responses accumulate, showing old vs new $a/b$, SEs, and Infit/Outfit/$S\text{-}\chi^2$ fit for explicit admin approval before updating live `irtParams`.
 4. **Fairness Dashboard**: Open `/admin/fairness` to demonstrate:
    - EEOC Four-Fifths (80%) Rule adverse impact ratios across demographic groups.
    - Cohen's $d$ standardized effect sizes.
@@ -106,7 +106,7 @@ This guide prepares the engineering team for project defense, live examiner demo
 > **Answer**: The rubric scoring pipeline runs `verifyQuoteInAnswer(quote, answerText)`. If the LLM generates an "evidence quote" that does not exist verbatim as a normalized substring within the candidate's submitted answer text, the fabricated quote is discarded.
 
 ### 17. How does the skill graph detect root-cause knowledge deficiencies?
-> **Answer**: The skill graph is a Directed Acyclic Graph (DAG) built using `graphology` with 84 skills and 112 prerequisite edges. When a candidate fails an advanced competency (e.g., *Distributed Transactions*), the engine walks backwards along in-neighbor edges (`inNeighbors(skill)`). If foundational prerequisites (e.g., *Database Indexing* or *ACID Isolation*) are unproven, the engine flags the earliest prerequisite as the root-cause gap.
+> **Answer**: The skill graph is a Directed Acyclic Graph (DAG) built using `graphology` with 83 skills and 98 prerequisite edges across 7 technical categories, backed by 420 mapped interview questions (84 per track, 100% skill-linked with at least 2 questions per skill). When a candidate fails an advanced competency (e.g., *Distributed Transactions*), the engine walks backwards along in-neighbor edges (`inNeighbors(skill)`). If foundational prerequisites (e.g., *Database Indexing* or *ACID Isolation*) are unproven, the engine flags the earliest prerequisite as the root-cause gap.
 
 ### 18. Why use client-side Web Workers for computer vision instead of streaming video to the server?
 > **Answer**: Streaming raw webcam video to a backend server incurs massive network bandwidth costs ($~2\text{ Mbps}$ per candidate), high server GPU costs, and severe privacy liabilities under GDPR and BIPA. Client-side execution in a dedicated Web Worker runs MediaPipe FaceLandmarker and COCO-SSD entirely in WebAssembly and WebGL on the candidate's hardware, transmitting only lightweight JSON telemetry events over WebSockets.

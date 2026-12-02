@@ -23,10 +23,14 @@ export const authenticate = async (req, res, next) => {
     // Verify token
     const decoded = jwt.verify(token, env.JWT_SECRET);
 
-    // Verify user still exists
-    const user = await User.findById(decoded.id).select('-password');
+    // Verify user still exists using lean projection for minimal overhead
+    const query = User.findById(decoded.id).select('_id id name email role demographicGroup');
+    const user = query && typeof query.lean === 'function' ? await query.lean() : await query;
     if (!user) {
       return next(new AppError('The user belonging to this token no longer exists.', 401));
+    }
+    if (!user.id && user._id) {
+      user.id = String(user._id);
     }
 
     req.user = user;

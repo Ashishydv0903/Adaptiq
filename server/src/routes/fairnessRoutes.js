@@ -57,6 +57,12 @@ const llmBiasTestSchema = z.object({
   baseAnswer: z.string().min(10, 'Base candidate answer is required')
 });
 
+const accessibilityOverrideSchema = z.object({
+  documentedNeed: z.string().min(2, 'documentedNeed is required').max(1000),
+  relaxedConfigs: z.record(z.any()).optional().default({}),
+  sessionId: z.string().nullable().optional().default(null)
+});
+
 // All routes require authentication
 router.use(authenticate);
 
@@ -94,7 +100,7 @@ router.post(
 
 // Extended Proctoring Fairness Metrics & Accessibility Accommodation Override
 router.get('/proctoring', authorize('admin', 'recruiter'), getProctoringFairness);
-router.post('/accessibility-override/:candidateId', authorize('admin'), configureAccessibility);
+router.post('/accessibility-override/:candidateId', authorize('admin'), validate(accessibilityOverrideSchema), configureAccessibility);
 
 // Governance Audit Trail
 router.get('/audit-logs', authorize('admin'), getAuditLogs);

@@ -79,6 +79,13 @@ export const Navbar = () => {
             </Link>
           )}
 
+          <Link
+            to="/science"
+            className="text-sm font-semibold text-[#0B192C] hover:opacity-75 transition-opacity"
+          >
+            Science
+          </Link>
+
           {isLandingPage ? (
             <a
               href="#contact"

@@ -2,6 +2,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
+import { recordLlmLatency } from '../metrics.js';
 
 export const PROMPT_VERSIONS = {
   RUBRIC_SCORER: 'v1.0.0',
@@ -247,7 +248,7 @@ function generateDeterministicFallback(prompt) {
 
       if (inProjectSection) {
         // Look for numbered or bulleted project titles, e.g. "1. CloudMart - E-Commerce", "Portfolio:", "Project Name"
-        const projectMatch = line.match(/^(\d+[\.\)]\s*|[-•*]\s*|\bProject:\s*)([A-Za-z0-9\s&–-]+)/i);
+        const projectMatch = line.match(/^(\d+[.)]\s*|[-•*]\s*|\bProject:\s*)([A-Za-z0-9\s&–-]+)/i);
         if (projectMatch && projectMatch[2].trim().length > 3 && !projectMatch[2].toLowerCase().includes('summary')) {
           const title = projectMatch[2].split(/[:–-]/)[0].trim();
           if (title && !detectedProjects.includes(title)) {
@@ -439,8 +440,40 @@ export function extractJsonFromText(raw) {
  * @returns {Promise<string>}
  */
 export async function generateText(prompt, options = {}) {
-  const temperature = options.temperature ?? 0;
+  const startNs = process.hrtime.bigint();
   const modelName = options.model || env.GEMINI_MODEL || 'gemini-1.5-flash';
+
+  if (options.signal?.aborted) {
+    throw options.signal.reason || new Error('LLM call aborted');
+  }
+
+  if (process.env.MOCK_LLM_DELAY_MS) {
+    const delay = parseInt(process.env.MOCK_LLM_DELAY_MS, 10) || 300;
+    await new Promise((resolve, reject) => {
+      let timer = null;
+      const onAbort = () => {
+        if (timer) clearTimeout(timer);
+        reject(options.signal?.reason || new Error('LLM call aborted'));
+      };
+      if (options.signal) {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      timer = setTimeout(() => {
+        if (options.signal) {
+          options.signal.removeEventListener('abort', onAbort);
+        }
+        resolve();
+      }, delay);
+    });
+    recordLlmLatency({
+      model: `${modelName}-mock`,
+      status: 'ok',
+      durationSeconds: Number(process.hrtime.bigint() - startNs) / 1e9
+    });
+    return generateDeterministicFallback(prompt);
+  }
+
+  const temperature = options.temperature ?? 0;
   const genAI = getGeminiClient();
 
   if (!genAI || !env.GEMINI_API_KEY) {
@@ -450,6 +483,11 @@ export async function generateText(prompt, options = {}) {
       process.env.SIMULATE_LLM_DOWN !== 'true'
     ) {
       logger.debug('[LLM] No GEMINI_API_KEY present (test mode); using deterministic fallback');
+      recordLlmLatency({
+        model: 'test-fallback',
+        status: 'ok',
+        durationSeconds: Number(process.hrtime.bigint() - startNs) / 1e9
+      });
       return generateDeterministicFallback(prompt);
     }
     throw new LLMUnavailableError(
@@ -469,8 +507,18 @@ export async function generateText(prompt, options = {}) {
 
     const result = await model.generateContent(prompt);
     const response = await result.response;
+    recordLlmLatency({
+      model: modelName,
+      status: 'ok',
+      durationSeconds: Number(process.hrtime.bigint() - startNs) / 1e9
+    });
     return response.text();
   } catch (error) {
+    recordLlmLatency({
+      model: modelName,
+      status: 'error',
+      durationSeconds: Number(process.hrtime.bigint() - startNs) / 1e9
+    });
     if (error instanceof LLMUnavailableError) {
       throw error;
     }
@@ -591,7 +639,7 @@ Fix all formatting and field types, and return ONLY the corrected valid JSON:`;
  * @param {string} text
  * @returns {Promise<number[]>} Normalized unit embedding vector with model and dimension metadata
  */
-export async function generateEmbedding(text) {
+export async function generateEmbedding(text, options = {}) {
   const targetModel = env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
 
   if (!text || typeof text !== 'string') {
@@ -662,7 +710,7 @@ export async function generateEmbeddingWithMetadata(text) {
  */
 export async function checkAIHealth() {
   const provider = env.LLM_PROVIDER || 'gemini';
-  const model = env.GEMINI_MODEL || 'gemini-1.5-flash';
+  const model = env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   const embeddingModel = env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
 
   if (!env.GEMINI_API_KEY) {

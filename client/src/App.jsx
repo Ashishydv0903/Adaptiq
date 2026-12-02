@@ -1,7 +1,10 @@
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from './lib/queryClient';
 import { AuthProvider } from './context/AuthContext';
 import { Navbar } from './components/Navbar';
+import { DemoModeBar } from './components/common/DemoModeBar';
 import { ProtectedRoute } from './components/ProtectedRoute';
 
 // Lazy-loaded routes for code splitting and sub-300kB main chunk target
@@ -17,6 +20,7 @@ const PreInterviewSystemCheck = lazy(() => import('./pages/PreInterviewSystemChe
 const SkillGapAnalysis = lazy(() => import('./pages/SkillGapAnalysis'));
 const SkillGraphPage = lazy(() => import('./pages/SkillGraphPage'));
 const PostSessionReview = lazy(() => import('./pages/PostSessionReview'));
+const AboutSciencePage = lazy(() => import('./pages/AboutSciencePage'));
 const UnauthorizedPage = lazy(() => import('./pages/UnauthorizedPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 
@@ -42,16 +46,19 @@ export function App() {
   }, []);
 
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <div className="min-h-screen bg-[#0B192C] text-slate-100 flex flex-col font-sans antialiased selection:bg-[#52D68A] selection:text-[#0B192C]">
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <AuthProvider>
+          <div className="min-h-screen bg-[#0B192C] text-slate-100 flex flex-col font-sans antialiased selection:bg-[#52D68A] selection:text-[#0B192C]">
           <Navbar />
+          <DemoModeBar />
           <main className="flex-1">
             <Suspense fallback={<PageLoadingFallback />}>
               <Routes>
-                {/* Public Landing Page */}
+                {/* Public Landing & Science Pages */}
                 <Route path="/" element={<LandingPage />} />
                 <Route path="/home" element={<LandingPage />} />
+                <Route path="/science" element={<AboutSciencePage />} />
 
                 {/* Public Auth Routes */}
                 <Route path="/login" element={<LoginPage />} />
@@ -149,9 +156,10 @@ export function App() {
               </Routes>
             </Suspense>
           </main>
-        </div>
-      </AuthProvider>
-    </BrowserRouter>
+          </div>
+        </AuthProvider>
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }
 

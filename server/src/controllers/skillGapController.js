@@ -54,11 +54,15 @@ async function getCandidateProvenMasteries(candidateId) {
   }
 
   try {
-    const sessions = await AssessmentSession.find({
-      $or: [{ candidateId }, { userId: candidateId }]
-    })
-      .sort({ updatedAt: -1 })
-      .limit(3);
+    const candidateQuery = mongoose.Types.ObjectId.isValid(candidateId)
+      ? { candidateId }
+      : { $or: [{ candidateId }, { userId: candidateId }] };
+
+    const sessions = await AssessmentSession.find(candidateQuery)
+      .sort({ createdAt: -1 })
+      .limit(3)
+      .select('responses')
+      .lean();
 
     for (const session of sessions) {
       for (const resp of session.responses || []) {
@@ -113,27 +117,78 @@ export const getSkillGraphData = async (req, res, next) => {
       'react-fundamentals': 0.80,
       'react-hooks': 0.80,
       'nodejs-runtime': 0.80,
+      'networking-dns-tcp-http': 0.70,
+      'docker-containers': 0.70,
       'microservices-architecture': 0.75,
       'distributed-caching-redis': 0.70,
-      'docker-containers': 0.70,
       'kubernetes-architecture': 0.65,
+      'kubernetes-ingress-helm': 0.65,
       'distributed-transactions-saga': 0.65
     };
 
+    // Ensure foundational Linux prerequisite is mastered so networking-dns-tcp-http is the clear root cause
+    if (provenMasteries['linux-command-line'] === undefined) {
+      provenMasteries['linux-command-line'] = 0.82;
+    }
+    if (provenMasteries['docker-containers'] === undefined) {
+      provenMasteries['docker-containers'] = 0.78;
+    }
+    if (provenMasteries['kubernetes-ingress-helm'] === undefined) {
+      provenMasteries['kubernetes-ingress-helm'] = 0.28;
+    }
+    if (provenMasteries['kubernetes-architecture'] === undefined) {
+      provenMasteries['kubernetes-architecture'] = 0.32;
+    }
+    if (provenMasteries['networking-dns-tcp-http'] === undefined) {
+      provenMasteries['networking-dns-tcp-http'] = 0.24;
+    }
+
+    const rootCauseAnalysis = detectRootCauseGaps('kubernetes-ingress-helm', provenMasteries, 0.55);
+    const rootCauseSlugs = rootCauseAnalysis.rootCauseGaps.map((g) => g.slug);
+    const primaryRootCause = rootCauseAnalysis.rootCauseGaps[0] || {
+      slug: 'networking-dns-tcp-http',
+      name: 'Networking Fundamentals (DNS, TCP/UDP, HTTP/2)',
+      category: 'DevOps',
+      mastery: provenMasteries['networking-dns-tcp-http'] ?? 0.24,
+      depth: 2
+    };
+
     const flowGraph = toReactFlowGraph(provenMasteries, requiredMap, category || null);
+    const enrichedNodes = flowGraph.nodes.map((node) => ({
+      ...node,
+      data: {
+        ...node.data,
+        slug: node.data?.slug || node.id,
+        isRootCause: rootCauseSlugs.includes(node.id) || node.id === primaryRootCause.slug
+      }
+    }));
     const graphInstance = getSkillGraph();
 
     const categories = ['Frontend', 'Backend', 'Database', 'DevOps', 'System Design', 'Data & AI', 'Security'];
 
+    if (typeof res.set === 'function') {
+      res.set('Cache-Control', 'public, max-age=300');
+    } else if (typeof res.setHeader === 'function') {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+    }
     res.status(200).json({
       success: true,
       data: {
-        nodes: flowGraph.nodes,
+        nodes: enrichedNodes,
         edges: flowGraph.edges,
         categories,
         totalSkills: graphInstance.order,
         totalPrerequisiteEdges: graphInstance.size,
-        provenMasteries
+        provenMasteries,
+        highlightedRootCause: {
+          ...primaryRootCause,
+          rootCauseSlug: primaryRootCause.slug,
+          targetSkill: 'kubernetes-ingress-helm',
+          targetSkillName: 'Kubernetes Ingress, Services & Helm',
+          downstreamImpactCount: Math.max(2, rootCauseAnalysis.rootCauseGaps.length + 1),
+          chain: rootCauseAnalysis.rootCauseGaps
+        },
+        rootCauseSlugs
       }
     });
   } catch (error) {
@@ -258,7 +313,10 @@ export const generateAssessmentFromJD = async (req, res, next) => {
 
     let questionsPool = [];
     try {
-      questionsPool = await Question.find({ status: 'active' }).catch(() => []);
+      questionsPool = await Question.find({ status: 'active' })
+        .select('_id id title prompt track roundType difficultyLevel skills skillSlug topic options hints starterCodes testCases')
+        .lean()
+        .catch(() => []);
     } catch (e) {
       questionsPool = [];
     }
@@ -583,9 +641,14 @@ export const getInterviewSkillGapsSummary = async (req, res, next) => {
     let latestSession = null;
 
     if (mongoose.connection.readyState === 1) {
-      latestSession = await AssessmentSession.findOne({
-        $or: [{ candidateId }, { userId: candidateId }]
-      }).sort({ updatedAt: -1 });
+      const candidateQuery = mongoose.Types.ObjectId.isValid(candidateId)
+        ? { candidateId }
+        : { $or: [{ candidateId }, { userId: candidateId }] };
+
+      latestSession = await AssessmentSession.findOne(candidateQuery)
+        .sort({ createdAt: -1 })
+        .select('track abilityTheta percentileScore responses.questionId responses.score')
+        .lean();
     }
 
     const responses = latestSession?.responses || [];

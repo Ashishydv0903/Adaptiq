@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
+import { List } from 'react-window';
 import { proctorAPI } from '../../services/api';
+import { useSafeQuery } from '../../lib/queryClient';
 import SimplePeer from '../../services/simplePeer';
 import {
   ShieldAlert,
@@ -69,10 +71,258 @@ function playRedAlertChime() {
   }
 }
 
+const MonitorSessionCard = memo(function MonitorSessionCard({
+  session,
+  streamingSessionId,
+  handleConnectLiveVideo,
+  setActionModal,
+  handleOpenAuditDrawer,
+  navigate
+}) {
+  const status = session.integrityStatus || 'GREEN';
+  const isRed = status === 'RED';
+  const isOrange = status === 'ORANGE';
+  const isYellow = status === 'YELLOW';
+
+  return (
+    <div
+      className={`bg-[#0F2238] border rounded-2xl p-5 shadow-xl flex flex-col justify-between transition-all hover:border-[#52D68A]/60 ${
+        isRed
+          ? 'border-rose-500/80 ring-1 ring-rose-500/40 bg-[#161224]'
+          : isOrange
+          ? 'border-orange-500/60'
+          : isYellow
+          ? 'border-amber-500/40'
+          : 'border-[#1B3A60]'
+      }`}
+    >
+      <div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-[#0B192C] border border-[#1B3A60] flex items-center justify-center text-slate-200 font-bold text-sm">
+              {session.candidateName?.charAt(0) || 'C'}
+            </div>
+            <div>
+              <h4 className="font-bold text-white text-sm tracking-tight">{session.candidateName}</h4>
+              <p className="text-[11px] text-slate-300 font-mono truncate max-w-[150px]">
+                {session.candidateEmail}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-end gap-1">
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1 ${
+                isRed
+                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                  : isOrange
+                  ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
+                  : isYellow
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'bg-[#52D68A]/20 text-[#52D68A] border border-[#52D68A]/40'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isRed
+                    ? 'bg-rose-400 animate-ping'
+                    : isOrange
+                    ? 'bg-orange-400'
+                    : isYellow
+                    ? 'bg-amber-400'
+                    : 'bg-[#52D68A]'
+                }`}
+              />
+              {status} ({session.integrityScore ?? 100})
+            </span>
+
+            <span className="text-[9px] font-mono text-slate-400">
+              onRed: <strong className="text-white">{session.onRedPolicy || 'pause'}</strong>
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-4 pt-3 border-t border-[#1B3A60] grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <span className="text-[10px] uppercase font-semibold text-slate-400">Track</span>
+            <div className="font-medium text-slate-200 capitalize truncate">{session.track}</div>
+          </div>
+          <div>
+            <span className="text-[10px] uppercase font-semibold text-slate-400">Progress</span>
+            <div className="font-medium text-slate-200">
+              Q{session.currentQuestionIndex + 1} / {session.totalQuestions} ({session.currentRound})
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-3 flex items-center gap-2">
+          <span className="text-[10px] text-slate-400 uppercase font-semibold">Infractions:</span>
+          <div className="flex items-center gap-1.5 text-[11px] font-mono">
+            <span className="text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
+              {session.alerts?.red || 0} Red
+            </span>
+            <span className="text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded border border-orange-500/20">
+              {session.alerts?.orange || 0} Orange
+            </span>
+            <span className="text-amber-300 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
+              {session.alerts?.yellow || 0} Yellow
+            </span>
+          </div>
+        </div>
+
+        {session.recentEvents && session.recentEvents.length > 0 && (
+          <div className="mt-3 p-2 rounded-xl bg-[#071322] border border-[#1B3A60] text-[11px] space-y-1">
+            <div className="flex items-center justify-between text-slate-400">
+              <span className="font-semibold text-slate-300">Latest Event:</span>
+              <span className="font-mono text-[10px]">
+                {new Date(session.recentEvents[0].timestamp).toLocaleTimeString()}
+              </span>
+            </div>
+            <div className="text-slate-200 font-medium truncate">
+              {session.recentEvents[0].type}: {session.recentEvents[0].message}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-5 pt-3 border-t border-[#1B3A60] space-y-2">
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            onClick={() => handleConnectLiveVideo(session)}
+            className={`py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+              streamingSessionId === session.id
+                ? 'bg-rose-500 text-white'
+                : 'bg-[#52D68A] hover:bg-[#45C07A] text-[#0B192C]'
+            }`}
+          >
+            <Video className="w-3.5 h-3.5" />
+            <span>{streamingSessionId === session.id ? 'Stop Stream' : 'Live Video'}</span>
+          </button>
+
+          <button
+            onClick={() =>
+              setActionModal({
+                isOpen: true,
+                type: 'warning',
+                sessionId: session.id,
+                candidateName: session.candidateName,
+                message: 'Proctor Advisory: Please adjust your camera angle to face the screen directly.',
+                reason: ''
+              })
+            }
+            className="py-1.5 px-2 bg-[#0B192C] hover:bg-[#132A46] border border-[#1B3A60] hover:border-amber-400 text-amber-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>Warn</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+          {session.status === 'paused' ? (
+            <button
+              onClick={() =>
+                setActionModal({
+                  isOpen: true,
+                  type: 'resume',
+                  sessionId: session.id,
+                  candidateName: session.candidateName,
+                  message: '',
+                  reason: 'Integrity review complete. Session resumed.'
+                })
+              }
+              className="py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 rounded-lg flex items-center justify-center gap-1 transition"
+            >
+              <Play className="w-3 h-3" /> Resume
+            </button>
+          ) : (
+            <button
+              onClick={() =>
+                setActionModal({
+                  isOpen: true,
+                  type: 'pause',
+                  sessionId: session.id,
+                  candidateName: session.candidateName,
+                  message: '',
+                  reason: 'Session paused by proctor for integrity review.'
+                })
+              }
+              className="py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg flex items-center justify-center gap-1 transition"
+            >
+              <Pause className="w-3 h-3" /> Pause
+            </button>
+          )}
+
+          <button
+            onClick={() =>
+              setActionModal({
+                isOpen: true,
+                type: 'terminate',
+                sessionId: session.id,
+                candidateName: session.candidateName,
+                message: '',
+                reason: 'Session terminated due to multiple escalated proctoring infractions.'
+              })
+            }
+            className="py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded-lg flex items-center justify-center gap-1 transition"
+          >
+            <XCircle className="w-3 h-3" /> Terminate
+          </button>
+
+          <button
+            onClick={() => handleOpenAuditDrawer(session)}
+            className="py-1 bg-[#0B192C] hover:bg-[#132A46] text-slate-300 border border-[#1B3A60] rounded-lg flex items-center justify-center gap-1 transition"
+          >
+            <FileText className="w-3 h-3" /> Audit
+          </button>
+
+          <button
+            onClick={() => navigate(`/recruiter/review/${session.id}`)}
+            className="col-span-3 py-1 bg-[#132A46] hover:bg-[#1B3A60] text-[#52D68A] border border-[#52D68A]/30 rounded-lg flex items-center justify-center gap-1 font-semibold text-[11px] transition"
+          >
+            <Sliders className="w-3 h-3 text-[#52D68A]" /> Post-Session Review Timeline
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const MonitorSessionRow = memo(function MonitorSessionRow({
+  index,
+  style,
+  ariaAttributes,
+  rows,
+  streamingSessionId,
+  handleConnectLiveVideo,
+  setActionModal,
+  handleOpenAuditDrawer,
+  navigate
+}) {
+  const rowItems = rows[index] || [];
+  return (
+    <div
+      {...ariaAttributes}
+      style={style}
+      className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 pb-5 pr-1"
+    >
+      {rowItems.map((session) => (
+        <MonitorSessionCard
+          key={session.id}
+          session={session}
+          streamingSessionId={streamingSessionId}
+          handleConnectLiveVideo={handleConnectLiveVideo}
+          setActionModal={setActionModal}
+          handleOpenAuditDrawer={handleOpenAuditDrawer}
+          navigate={navigate}
+        />
+      ))}
+    </div>
+  );
+});
+
 export const RecruiterLiveMonitor = () => {
   const navigate = useNavigate();
   const [sessions, setSessions] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [selectedSessionId, setSelectedSessionId] = useState(null);
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL'|'RED'|'ORANGE'|'YELLOW'|'GREEN'
   const [searchQuery, setSearchQuery] = useState('');
@@ -112,26 +362,26 @@ export const RecruiterLiveMonitor = () => {
     loading: false
   });
 
-  // Fetch active sessions from backend
-  const fetchActiveSessions = useCallback(async () => {
-    try {
-      setLoading(true);
+  // Fetch active sessions via TanStack Query (cached, deduplicated, auto-revalidated)
+  const {
+    data: queriedSessions,
+    isLoading: loading,
+    refetch: fetchActiveSessions
+  } = useSafeQuery({
+    queryKey: ['recruiter', 'activeSessions'],
+    staleTime: 15 * 1000,
+    refetchInterval: 15 * 1000,
+    queryFn: async () => {
       const res = await proctorAPI.getActiveSessions();
-      if (res.data?.data?.sessions) {
-        setSessions(res.data.data.sessions);
-      }
-    } catch (err) {
-      console.warn('Failed to load active proctoring sessions:', err);
-    } finally {
-      setLoading(false);
+      return res.data?.data?.sessions || [];
     }
-  }, []);
+  });
 
   useEffect(() => {
-    fetchActiveSessions();
-    const interval = setInterval(fetchActiveSessions, 15000); // Polling backup
-    return () => clearInterval(interval);
-  }, [fetchActiveSessions]);
+    if (queriedSessions) {
+      setSessions(queriedSessions);
+    }
+  }, [queriedSessions]);
 
   // Initialize Socket.io connection for recruiter monitor
   useEffect(() => {
@@ -399,16 +649,45 @@ export const RecruiterLiveMonitor = () => {
     );
   };
 
-  // Filter sessions
-  const filteredSessions = sessions.filter((s) => {
-    const matchesSearch =
-      (s.candidateName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (s.candidateEmail || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (s.track || '').toLowerCase().includes(searchQuery.toLowerCase());
+  // Filter sessions (memoized)
+  const filteredSessions = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return sessions.filter((s) => {
+      const matchesSearch =
+        (s.candidateName || '').toLowerCase().includes(q) ||
+        (s.candidateEmail || '').toLowerCase().includes(q) ||
+        (s.track || '').toLowerCase().includes(q);
 
-    const matchesStatus = statusFilter === 'ALL' || s.integrityStatus === statusFilter;
-    return matchesSearch && matchesStatus;
+      const matchesStatus = statusFilter === 'ALL' || s.integrityStatus === statusFilter;
+      return matchesSearch && matchesStatus;
+    });
+  }, [sessions, searchQuery, statusFilter]);
+
+  // Responsive column count for react-window virtualized grid rows
+  const [colsCount, setColsCount] = useState(() => {
+    if (typeof window === 'undefined') return 3;
+    if (window.innerWidth >= 1024) return 3;
+    if (window.innerWidth >= 768) return 2;
+    return 1;
   });
+
+  useEffect(() => {
+    const handleResize = () => {
+      if (window.innerWidth >= 1024) setColsCount(3);
+      else if (window.innerWidth >= 768) setColsCount(2);
+      else setColsCount(1);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const sessionRows = useMemo(() => {
+    const rows = [];
+    for (let i = 0; i < filteredSessions.length; i += colsCount) {
+      rows.push(filteredSessions.slice(i, i + colsCount));
+    }
+    return rows;
+  }, [filteredSessions, colsCount]);
 
   return (
     <div className="space-y-6">
@@ -446,7 +725,7 @@ export const RecruiterLiveMonitor = () => {
           {/* Refresh Button */}
           <button
             type="button"
-            onClick={fetchActiveSessions}
+            onClick={() => fetchActiveSessions()}
             disabled={loading}
             className="p-2.5 bg-[#0B192C] hover:bg-[#132A46] border border-[#1B3A60] rounded-xl text-xs text-slate-300 hover:text-white flex items-center gap-1.5 transition disabled:opacity-50"
           >
@@ -584,231 +863,28 @@ export const RecruiterLiveMonitor = () => {
         </div>
       </div>
 
-      {/* Grid of Active Candidate Sessions */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {filteredSessions.map((session) => {
-          const status = session.integrityStatus || 'GREEN';
-          const isRed = status === 'RED';
-          const isOrange = status === 'ORANGE';
-          const isYellow = status === 'YELLOW';
-
-          return (
-            <div
-              key={session.id}
-              className={`bg-[#0F2238] border rounded-2xl p-5 shadow-xl flex flex-col justify-between transition-all hover:border-[#52D68A]/60 ${
-                isRed
-                  ? 'border-rose-500/80 ring-1 ring-rose-500/40 bg-[#161224]'
-                  : isOrange
-                  ? 'border-orange-500/60'
-                  : isYellow
-                  ? 'border-amber-500/40'
-                  : 'border-[#1B3A60]'
-              }`}
-            >
-              {/* Card Header: Candidate Info & Status Chip */}
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-10 h-10 rounded-xl bg-[#0B192C] border border-[#1B3A60] flex items-center justify-center text-slate-200 font-bold text-sm">
-                      {session.candidateName?.charAt(0) || 'C'}
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-white text-sm tracking-tight">{session.candidateName}</h4>
-                      <p className="text-[11px] text-slate-300 font-mono truncate max-w-[150px]">
-                        {session.candidateEmail}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Integrity Status Chip */}
-                  <div className="flex flex-col items-end gap-1">
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1 ${
-                        isRed
-                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                          : isOrange
-                          ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
-                          : isYellow
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                          : 'bg-[#52D68A]/20 text-[#52D68A] border border-[#52D68A]/40'
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          isRed
-                            ? 'bg-rose-400 animate-ping'
-                            : isOrange
-                            ? 'bg-orange-400'
-                            : isYellow
-                            ? 'bg-amber-400'
-                            : 'bg-[#52D68A]'
-                        }`}
-                      />
-                      {status} ({session.integrityScore ?? 100})
-                    </span>
-
-                    {/* onRed Policy Chip */}
-                    <span className="text-[9px] font-mono text-slate-400">
-                      onRed: <strong className="text-white">{session.onRedPolicy || 'pause'}</strong>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Session Track & Progression */}
-                <div className="mt-4 pt-3 border-t border-[#1B3A60] grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <span className="text-[10px] uppercase font-semibold text-slate-400">Track</span>
-                    <div className="font-medium text-slate-200 capitalize truncate">{session.track}</div>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-semibold text-slate-400">Progress</span>
-                    <div className="font-medium text-slate-200">
-                      Q{session.currentQuestionIndex + 1} / {session.totalQuestions} ({session.currentRound})
-                    </div>
-                  </div>
-                </div>
-
-                {/* Alert Badges Summary */}
-                <div className="mt-3 flex items-center gap-2">
-                  <span className="text-[10px] text-slate-400 uppercase font-semibold">Infractions:</span>
-                  <div className="flex items-center gap-1.5 text-[11px] font-mono">
-                    <span className="text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
-                      {session.alerts?.red || 0} Red
-                    </span>
-                    <span className="text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded border border-orange-500/20">
-                      {session.alerts?.orange || 0} Orange
-                    </span>
-                    <span className="text-amber-300 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
-                      {session.alerts?.yellow || 0} Yellow
-                    </span>
-                  </div>
-                </div>
-
-                {/* Recent Event Snippet */}
-                {session.recentEvents && session.recentEvents.length > 0 && (
-                  <div className="mt-3 p-2 rounded-xl bg-[#071322] border border-[#1B3A60] text-[11px] space-y-1">
-                    <div className="flex items-center justify-between text-slate-400">
-                      <span className="font-semibold text-slate-300">Latest Event:</span>
-                      <span className="font-mono text-[10px]">
-                        {new Date(session.recentEvents[0].timestamp).toLocaleTimeString()}
-                      </span>
-                    </div>
-                    <div className="text-slate-200 font-medium truncate">
-                      {session.recentEvents[0].type}: {session.recentEvents[0].message}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Recruiter Action Buttons */}
-              <div className="mt-5 pt-3 border-t border-[#1B3A60] space-y-2">
-                <div className="grid grid-cols-2 gap-2">
-                  {/* WebRTC Video Toggle */}
-                  <button
-                    onClick={() => handleConnectLiveVideo(session)}
-                    className={`py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                      streamingSessionId === session.id
-                        ? 'bg-rose-500 text-white'
-                        : 'bg-[#52D68A] hover:bg-[#45C07A] text-[#0B192C]'
-                    }`}
-                  >
-                    <Video className="w-3.5 h-3.5" />
-                    <span>{streamingSessionId === session.id ? 'Stop Stream' : 'Live Video'}</span>
-                  </button>
-
-                  {/* Send Direct Warning */}
-                  <button
-                    onClick={() =>
-                      setActionModal({
-                        isOpen: true,
-                        type: 'warning',
-                        sessionId: session.id,
-                        candidateName: session.candidateName,
-                        message: 'Proctor Advisory: Please adjust your camera angle to face the screen directly.',
-                        reason: ''
-                      })
-                    }
-                    className="py-1.5 px-2 bg-[#0B192C] hover:bg-[#132A46] border border-[#1B3A60] hover:border-amber-400 text-amber-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Warn</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5 text-[11px]">
-                  {/* Pause / Resume */}
-                  {session.status === 'paused' ? (
-                    <button
-                      onClick={() =>
-                        setActionModal({
-                          isOpen: true,
-                          type: 'resume',
-                          sessionId: session.id,
-                          candidateName: session.candidateName,
-                          message: '',
-                          reason: 'Integrity review complete. Session resumed.'
-                        })
-                      }
-                      className="py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 rounded-lg flex items-center justify-center gap-1 transition"
-                    >
-                      <Play className="w-3 h-3" /> Resume
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() =>
-                        setActionModal({
-                          isOpen: true,
-                          type: 'pause',
-                          sessionId: session.id,
-                          candidateName: session.candidateName,
-                          message: '',
-                          reason: 'Session paused by proctor for integrity review.'
-                        })
-                      }
-                      className="py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg flex items-center justify-center gap-1 transition"
-                    >
-                      <Pause className="w-3 h-3" /> Pause
-                    </button>
-                  )}
-
-                  {/* Terminate */}
-                  <button
-                    onClick={() =>
-                      setActionModal({
-                        isOpen: true,
-                        type: 'terminate',
-                        sessionId: session.id,
-                        candidateName: session.candidateName,
-                        message: '',
-                        reason: 'Session terminated due to multiple escalated proctoring infractions.'
-                      })
-                    }
-                    className="py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded-lg flex items-center justify-center gap-1 transition"
-                  >
-                    <XCircle className="w-3 h-3" /> Terminate
-                  </button>
-
-                  {/* Audit Trail */}
-                  <button
-                    onClick={() => handleOpenAuditDrawer(session)}
-                    className="py-1 bg-[#0B192C] hover:bg-[#132A46] text-slate-300 border border-[#1B3A60] rounded-lg flex items-center justify-center gap-1 transition"
-                  >
-                    <FileText className="w-3 h-3" /> Audit
-                  </button>
-
-                  {/* Review Timeline */}
-                  <button
-                    onClick={() => navigate(`/recruiter/review/${session.id}`)}
-                    className="col-span-3 py-1 bg-[#132A46] hover:bg-[#1B3A60] text-[#52D68A] border border-[#52D68A]/30 rounded-lg flex items-center justify-center gap-1 font-semibold text-[11px] transition"
-                  >
-                    <Sliders className="w-3 h-3 text-[#52D68A]" /> Post-Session Review Timeline
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      {/* Virtualized Grid of Active Candidate Sessions (react-window) */}
+      {sessionRows.length > 0 && (
+        <List
+          rowComponent={MonitorSessionRow}
+          rowCount={sessionRows.length}
+          rowHeight={350}
+          defaultHeight={700}
+          overscanCount={2}
+          style={{
+            height: Math.min(700, sessionRows.length * 350),
+            width: '100%'
+          }}
+          rowProps={{
+            rows: sessionRows,
+            streamingSessionId,
+            handleConnectLiveVideo,
+            setActionModal,
+            handleOpenAuditDrawer,
+            navigate
+          }}
+        />
+      )}
 
       {filteredSessions.length === 0 && !loading && (
         <div className="bg-[#0F2238] border border-[#1B3A60] rounded-2xl p-12 text-center text-slate-400 space-y-2">

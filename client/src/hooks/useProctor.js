@@ -14,15 +14,35 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { proctorConfigs, calculateTimeDecayedIntegrityScore } from '../config/proctorConfig.js';
 import { proctorAPI, sessionAPI } from '../services/api.js';
 import SimplePeer from '../services/simplePeer.js';
-import { initFaceLandmarker, detectFaceLandmarks } from '../services/vision/faceLandmarker.js';
-import { initObjectDetector, detectProhibitedObjects } from '../services/vision/objectDetector.js';
-import { initFaceIdentity, verify } from '../services/vision/faceIdentity.js';
+import { computeCappedDimensions } from '../workers/proctorWorkerEngine.js';
+
+export const SNAPSHOT_MAX_DIM = 480;
+export const SNAPSHOT_JPEG_QUALITY = 0.6;
+export const EVENT_BATCH_INTERVAL_MS = 2000;
+
+/**
+ * Captures & compresses a video frame into JPEG (quality 0.6) capped at <= 480 px.
+ */
+export function compressVideoSnapshot(video, canvas, maxDim = SNAPSHOT_MAX_DIM, quality = SNAPSHOT_JPEG_QUALITY) {
+  if (!video || !canvas) return null;
+  if (video.readyState !== undefined && video.readyState < 2) return null;
+  const srcW = video.videoWidth || canvas.width || 480;
+  const srcH = video.videoHeight || canvas.height || 360;
+  const { width, height } = computeCappedDimensions(srcW, srcH, maxDim);
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, width, height);
+  return canvas.toDataURL('image/jpeg', quality);
+}
 
 export function useProctor({
   videoRef,
   sessionId,
   referenceEmbedding = null,
   isEnabled = true,
+  hasCameraConsent = true,
   isWriteMode = false, // True when candidate is typing code / text answers
   socket = null,
   onWarning = null
@@ -31,7 +51,35 @@ export function useProctor({
   const [isModelsLoading, setIsModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState(null);
   const [isLowPerformanceMode, setIsLowPerformanceMode] = useState(false);
+  const [isLowPowerMode, setIsLowPowerModeState] = useState(false);
+  const isLowPowerModeRef = useRef(false);
   const isLowPerformanceModeRef = useRef(false);
+
+  // Tab hidden detection pause & return camera check state
+  const [isDetectionPaused, setIsDetectionPaused] = useState(false);
+  const isDetectionPausedRef = useRef(false);
+  const [cameraCheckStatus, setCameraCheckStatus] = useState('idle'); // 'idle' | 'checking' | 'passed' | 'failed'
+
+  // Live proctor debug telemetry
+  const [proctorDebugStats, setProctorDebugStats] = useState({
+    frameCostMs: 0,
+    avgFrameCostMs: 0,
+    p95FrameCostMs: 0,
+    mainThreadTaskMs: 0,
+    mainThreadUnder50msPct: 100,
+    landmarkFps: 5,
+    objectFps: 1,
+    throttleLevel: 0,
+    isThrottled: false,
+    isLowPowerMode: false,
+    isDetectionPaused: false,
+    cameraCheckStatus: 'idle',
+    batchedEventsPending: 0,
+    framesProcessed: 0,
+    slowFramesCount: 0,
+    inferenceLocation: 'web-worker-offscreen'
+  });
+
   const [latestWarning, setLatestWarning] = useState(null);
   const [warnings, setWarnings] = useState([]);
   const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
@@ -93,57 +141,89 @@ export function useProctor({
   const keystrokeTimestampsRef = useRef([]);
   const lastKeystrokeEvalRef = useRef(0);
 
-  // Vision loop references
-  const lastLandmarkTimeRef = useRef(0);
-  const lastObjectTimeRef = useRef(0);
-  const lastIdentityTimeRef = useRef(0);
-  const rollingInferenceTimesRef = useRef([]);
+  // Vision worker scheduling & batching refs (zero ML on main thread)
+  const lastFrameDispatchRef = useRef(0);
+  const currentLandmarkIntervalRef = useRef(200); // 5 fps default
+  const isWorkerBusyRef = useRef(false);
   const rVFCIdRef = useRef(null);
+  const mainThreadSamplesRef = useRef([]);
+  const eventBatchQueueRef = useRef([]);
+  const emitProctorEventRef = useRef(null);
+  const modelsReadyRef = useRef(false);
 
-  // Initialize computer vision models
+  // Trigger off-main-thread Web Worker model initialization ONLY after camera consent
   const initModels = useCallback(async () => {
+    if (!hasCameraConsent) {
+      setIsModelsLoading(false);
+      return;
+    }
     setIsModelsLoading(true);
     setModelsError(null);
-    try {
-      await Promise.all([
-        initFaceLandmarker(),
-        initObjectDetector(),
-        initFaceIdentity()
-      ]);
-      setIsModelsLoading(false);
-    } catch (err) {
-      console.error('Fatal: Proctor vision models failed to load:', err);
-      setModelsError(err.message || 'Proctor vision models failed to load');
+    if (workerRef.current) {
+      workerRef.current.postMessage({ type: 'WARMUP_VISION_MODELS' });
+      workerRef.current.postMessage({ type: 'INIT_MODELS' });
+    } else {
       setIsModelsLoading(false);
     }
+  }, [hasCameraConsent]);
+
+  const setLowPowerMode = useCallback((enabled) => {
+    const next = Boolean(enabled);
+    isLowPowerModeRef.current = next;
+    setIsLowPowerModeState(next);
+    isLowPerformanceModeRef.current = next;
+    setIsLowPerformanceMode(next);
+    if (workerRef.current) {
+      workerRef.current.postMessage({
+        type: 'SET_LOW_POWER_MODE',
+        payload: { enabled: next }
+      });
+    }
+    setProctorDebugStats((prev) => ({
+      ...prev,
+      isLowPowerMode: next,
+      landmarkFps: next ? 1 : prev.landmarkFps,
+      objectFps: next ? 0 : prev.objectFps
+    }));
   }, []);
 
-  useEffect(() => {
-    if (isEnabled) {
-      initModels();
-    }
-  }, [isEnabled, initModels]);
+  const toggleLowPowerMode = useCallback(() => {
+    setLowPowerMode(!isLowPowerModeRef.current);
+  }, [setLowPowerMode]);
 
-  // Initialize Offscreen/Hidden Canvas for frame sampling & snapshot generation
+  useEffect(() => {
+    return () => {
+      if (activeStreamRef.current) {
+        try {
+          activeStreamRef.current.getTracks().forEach((track) => {
+            try { track.stop(); } catch (e) {}
+          });
+        } catch (e) {}
+        activeStreamRef.current = null;
+      }
+    };
+  }, []);
+
+  // Initialize hidden capture Canvas (max 480 px) for snapshots & ImageBitmap fallback
   useEffect(() => {
     if (!canvasRef.current && typeof document !== 'undefined') {
       const canvas = document.createElement('canvas');
-      canvas.width = 320;
-      canvas.height = 240;
+      canvas.width = SNAPSHOT_MAX_DIM;
+      canvas.height = 360;
       canvasRef.current = canvas;
     }
   }, []);
 
-  // Helper to capture a compressed snapshot for proctor audit logs
+  // Helper to capture a compressed JPEG snapshot (quality 0.6, capped <= 480 px)
   const captureSnapshot = useCallback(() => {
     if (!videoRef?.current || !canvasRef.current) return null;
     try {
-      const video = videoRef.current;
-      if (video.readyState < 2) return null; // HAVE_CURRENT_DATA
-      const canvas = canvasRef.current;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL('image/jpeg', 0.5);
+      return compressVideoSnapshot(
+        videoRef.current,
+        canvasRef.current,
+        SNAPSHOT_MAX_DIM,
+        SNAPSHOT_JPEG_QUALITY
+      );
     } catch (e) {
       return null;
     }
@@ -173,14 +253,82 @@ export function useProctor({
     }
   }, [sessionId]);
 
-  // Dispatch proctor event over Socket.io with throttling
+  const uploadProctorEvidence = useCallback(
+    (payload) => {
+      if (!sessionId || (payload.severity !== 'orange' && payload.severity !== 'red')) return;
+      try {
+        const tenSecondsAgo = Date.now() - 10000;
+        const recentChunks = rollingChunksRef.current
+          .filter((c) => c.timestamp >= tenSecondsAgo && c.data && c.data.size > 0)
+          .map((c) => c.data);
+
+        const formData = new FormData();
+        formData.append('sessionId', sessionId);
+        formData.append('alertId', `alert_${Date.now()}`);
+        formData.append('eventType', payload.type);
+        formData.append('severity', payload.severity);
+        formData.append('durationSeconds', '10');
+        if (payload.snapshot) {
+          formData.append('snapshot', payload.snapshot);
+        }
+
+        if (recentChunks.length > 0 && typeof Blob !== 'undefined') {
+          const mimeType =
+            typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+              ? 'video/webm'
+              : 'video/mp4';
+          const videoBlob = new Blob(recentChunks, { type: mimeType });
+          formData.append('videoBuffer', videoBlob, `alert_${Date.now()}.webm`);
+        }
+
+        proctorAPI.uploadEvidence(formData).catch((err) => {
+          console.warn('Evidence upload notice:', err.message);
+        });
+      } catch (e) {
+        console.warn('Evidence packaging notice:', e);
+      }
+    },
+    [sessionId]
+  );
+
+  // Flush queued non-red proctor events every 2 seconds
+  const flushEventBatch = useCallback(() => {
+    const queue = eventBatchQueueRef.current;
+    if (!queue || queue.length === 0) return;
+
+    const batch = queue.splice(0, queue.length);
+    setProctorDebugStats((prev) => ({ ...prev, batchedEventsPending: 0 }));
+
+    if (socket && socket.connected) {
+      socket.emit('proctor:events_batch', {
+        sessionId,
+        events: batch
+      });
+    }
+
+    batch.forEach((ev) => {
+      if (ev.severity === 'orange') {
+        uploadProctorEvidence(ev);
+      }
+    });
+  }, [sessionId, socket, uploadProctorEvidence]);
+
+  useEffect(() => {
+    if (!isEnabled) return;
+    const batchInterval = setInterval(flushEventBatch, EVENT_BATCH_INTERVAL_MS);
+    return () => {
+      clearInterval(batchInterval);
+      flushEventBatch();
+    };
+  }, [isEnabled, flushEventBatch]);
+
+  // Dispatch proctor event: RED events flush immediately, non-red events batch every 2s
   const emitProctorEvent = useCallback(
     (eventData) => {
       if (!sessionId || !eventData?.type) return;
 
       const now = Date.now();
       const lastSent = lastEmitTimeRef.current[eventData.type] || 0;
-      // Throttle identical events by at least 1500ms unless high severity or changed condition
       if (now - lastSent < 1500 && eventData.severity === 'yellow') {
         return;
       }
@@ -202,48 +350,28 @@ export function useProctor({
         timestamp: eventData.timestamp || new Date().toISOString()
       };
 
-      if (socket && socket.connected) {
-        socket.emit('proctor:event', payload);
-      }
-
-      // Evidence handling: Upload rolling 10s buffer + snapshot ONLY when Orange or Red alert fires
-      if (eventData.severity === 'orange' || eventData.severity === 'red') {
-        try {
-          const tenSecondsAgo = Date.now() - 10000;
-          const recentChunks = rollingChunksRef.current
-            .filter((c) => c.timestamp >= tenSecondsAgo && c.data && c.data.size > 0)
-            .map((c) => c.data);
-
-          const formData = new FormData();
-          formData.append('sessionId', sessionId);
-          formData.append('alertId', `alert_${Date.now()}`);
-          formData.append('eventType', eventData.type);
-          formData.append('severity', eventData.severity);
-          formData.append('durationSeconds', '10');
-          if (snapshot) {
-            formData.append('snapshot', snapshot);
-          }
-
-          if (recentChunks.length > 0 && typeof Blob !== 'undefined') {
-            const mimeType = (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus'))
-              ? 'video/webm'
-              : 'video/mp4';
-            const videoBlob = new Blob(recentChunks, { type: mimeType });
-            formData.append('videoBuffer', videoBlob, `alert_${Date.now()}.webm`);
-          }
-
-          proctorAPI.uploadEvidence(formData).catch((err) => {
-            console.warn('Evidence upload notice:', err.message);
-          });
-        } catch (e) {
-          console.warn('Evidence packaging notice:', e);
+      // RED events bypass the 2-second batch queue and send immediately
+      if (payload.severity === 'red') {
+        if (socket && socket.connected) {
+          socket.emit('proctor:event', payload);
         }
+        uploadProctorEvidence(payload);
+        return;
       }
+
+      // Queue yellow/orange events for the 2-second batch flush
+      eventBatchQueueRef.current.push(payload);
+      setProctorDebugStats((prev) => ({
+        ...prev,
+        batchedEventsPending: eventBatchQueueRef.current.length
+      }));
     },
-    [sessionId, socket, captureSnapshot]
+    [sessionId, socket, captureSnapshot, uploadProctorEvidence]
   );
 
-  // Initialize Web Worker
+  emitProctorEventRef.current = emitProctorEvent;
+
+  // Initialize Off-Main-Thread Vision & Rules Web Worker
   useEffect(() => {
     if (!isEnabled || typeof window === 'undefined') return;
 
@@ -253,28 +381,128 @@ export function useProctor({
       });
 
       worker.onmessage = (e) => {
-        const { type, detectedEvents = [] } = e.data || {};
-        if (type === 'PROCTOR_EVALUATION' && detectedEvents.length > 0) {
-          detectedEvents.forEach((event) => {
-            emitProctorEvent(event);
-          });
+        const msg = e.data || {};
+        const { type } = msg;
+
+        if (type === 'MODELS_READY') {
+          modelsReadyRef.current = true;
+          setIsModelsLoading(false);
+          setModelsError(null);
+          if (msg.metrics) {
+            currentLandmarkIntervalRef.current = msg.metrics.landmarkIntervalMs || 200;
+            setProctorDebugStats((prev) => ({ ...prev, ...msg.metrics }));
+          }
+          return;
+        }
+
+        if (type === 'MODELS_ERROR') {
+          modelsReadyRef.current = false;
+          setModelsError(msg.error || 'Proctor vision models failed to load in worker');
+          setIsModelsLoading(false);
+          return;
+        }
+
+        if (type === 'RATE_METRICS_UPDATED' && msg.metrics) {
+          currentLandmarkIntervalRef.current = msg.metrics.landmarkIntervalMs || 200;
+          setProctorDebugStats((prev) => ({ ...prev, ...msg.metrics }));
+          return;
+        }
+
+        if (type === 'FRAME_RESULT') {
+          isWorkerBusyRef.current = false;
+          const { telemetry, detectedEvents = [], metrics } = msg;
+
+          if (telemetry) {
+            const faceCount = telemetry.faceCount || 0;
+            const hasFace = faceCount > 0;
+            const isLookingAway = Boolean(telemetry.isLookingAway);
+
+            setLiveFaceInFrame(hasFace);
+            setLiveGaze(
+              faceCount === 0 ? 'no_face' : isLookingAway ? 'looking_away' : 'centered'
+            );
+            setLiveEyeFocus(faceCount === 0 ? 0 : isLookingAway ? 40 : 95);
+            setFacePresenceStatus(
+              faceCount === 0
+                ? 'face_missing'
+                : faceCount > 1
+                ? 'multiple_faces'
+                : 'face_detected'
+            );
+
+            if (faceCount === 0) {
+              if (!faceMissingStartTimeRef.current) {
+                faceMissingStartTimeRef.current = Date.now();
+              }
+              if (Date.now() - faceMissingStartTimeRef.current >= 3000) {
+                setIsFaceMissingLong(true);
+              }
+            } else {
+              faceMissingStartTimeRef.current = null;
+              setIsFaceMissingLong(false);
+              totalFacePresentMsRef.current += currentLandmarkIntervalRef.current || 200;
+            }
+          }
+
+          if (metrics) {
+            currentLandmarkIntervalRef.current = metrics.landmarkIntervalMs || 200;
+            const autoThrottled = Boolean(metrics.isAutoThrottled);
+            if ((autoThrottled || metrics.isLowPowerMode) !== isLowPerformanceModeRef.current) {
+              const nextLowPerf = autoThrottled || metrics.isLowPowerMode;
+              isLowPerformanceModeRef.current = nextLowPerf;
+              setIsLowPerformanceMode(nextLowPerf);
+              if (autoThrottled && !isLowPowerModeRef.current) {
+                setLatestWarning({
+                  type: 'LOW_PERFORMANCE_MODE',
+                  severity: 'yellow',
+                  message: `⚡ Adaptive Throttle Active: Worker frame time exceeded 120ms (${metrics.frameCostMs}ms). Automatically throttled detection to ${metrics.landmarkFps} fps.`,
+                  timestamp: new Date().toISOString()
+                });
+              }
+            }
+            setProctorDebugStats((prev) => ({
+              ...prev,
+              ...metrics,
+              isDetectionPaused: isDetectionPausedRef.current
+            }));
+          }
+
+          if (detectedEvents.length > 0 && emitProctorEventRef.current) {
+            detectedEvents.forEach((event) => emitProctorEventRef.current(event));
+          }
+          return;
+        }
+
+        if (type === 'PROCTOR_EVALUATION' && msg.detectedEvents?.length > 0) {
+          msg.detectedEvents.forEach((event) => emitProctorEventRef.current?.(event));
         }
       };
 
       workerRef.current = worker;
       setIsRunning(true);
+
+      if (hasCameraConsent) {
+        worker.postMessage({ type: 'WARMUP_VISION_MODELS' });
+        worker.postMessage({ type: 'INIT_MODELS' });
+      } else {
+        setIsModelsLoading(false);
+      }
     } catch (err) {
       console.warn('Failed to start proctor Web Worker:', err);
+      setModelsError(err.message || 'Failed to initialize proctoring worker');
+      setIsModelsLoading(false);
     }
 
     return () => {
+      isWorkerBusyRef.current = false;
+      modelsReadyRef.current = false;
       if (workerRef.current) {
         workerRef.current.terminate();
         workerRef.current = null;
       }
       setIsRunning(false);
     };
-  }, [isEnabled, emitProctorEvent]);
+  }, [isEnabled, hasCameraConsent]);
 
   // Initialize Web Audio API Analyser connected to active video/audio stream
   useEffect(() => {
@@ -359,26 +587,88 @@ export function useProctor({
     checkVirtualCameraDevices();
   }, [isEnabled, emitProctorEvent]);
 
+  // Camera health verification helper executed when tab returns from hidden state
+  const performCameraCheck = useCallback(() => {
+    setCameraCheckStatus('checking');
+    const video = videoRef?.current;
+    const vTrack = video?.srcObject?.getVideoTracks?.()?.[0];
+    const camLive = Boolean(
+      video &&
+      vTrack &&
+      vTrack.readyState === 'live' &&
+      vTrack.enabled &&
+      !vTrack.muted &&
+      video.readyState >= 2
+    );
+
+    setCameraAvailable(camLive);
+    const nextStatus = camLive ? 'passed' : 'failed';
+    setCameraCheckStatus(nextStatus);
+    setProctorDebugStats((prev) => ({
+      ...prev,
+      cameraCheckStatus: nextStatus
+    }));
+
+    return camLive;
+  }, [videoRef]);
+
   // -------------------------------------------------------------
-  // Real Computer Vision Sampling Loop: MediaPipe, COCO-SSD, Face-API
-  // Uses requestVideoFrameCallback (with fallback to setInterval)
-  // Landmarks: ~2-4 fps (~300ms) | Objects: ~0.5 fps (~2000ms) | Identity: ~0.2 fps (~5000ms)
+  // Off-Main-Thread Frame Capture & Transfer Loop (ImageBitmap -> Worker + OffscreenCanvas)
+  // Default: 5 fps landmarks (200ms), 1 fps objects (1000ms) inside worker.
+  // Pauses cleanly when tab is hidden; resumes with camera check on return.
   // -------------------------------------------------------------
   const isAnalyzingRef = useRef(false);
 
   const runVisionSampling = useCallback(
     async (nowMs = performance.now()) => {
+      if (isDetectionPausedRef.current || (typeof document !== 'undefined' && document.hidden)) {
+        return;
+      }
+
       const video = videoRef?.current;
       const worker = workerRef?.current;
 
-      if (!video || !worker || video.readyState < 2 || isModelsLoading || modelsError) {
+      const hasActiveVideoTrack = Boolean(
+        video?.srcObject &&
+        video.srcObject.getVideoTracks &&
+        video.srcObject.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted)
+      );
+
+      // If camera is disconnected, turned off, closed, or not producing frames
+      if (!video || !hasActiveVideoTrack || video.readyState < 2) {
+        setCameraAvailable(false);
+        setLiveFaceInFrame(false);
+        setLiveGaze('no_face');
+        setLiveEyeFocus(0);
+        setFacePresenceStatus('face_missing');
+        if (!faceMissingStartTimeRef.current) {
+          faceMissingStartTimeRef.current = Date.now();
+        }
+        if (Date.now() - faceMissingStartTimeRef.current >= 1500) {
+          setIsFaceMissingLong(true);
+        }
         return;
       }
+
+      setCameraAvailable(true);
+
+      if (!worker || isModelsLoading || modelsError || isWorkerBusyRef.current) {
+        return;
+      }
+
+      const targetInterval = currentLandmarkIntervalRef.current || 200;
+      if (lastFrameDispatchRef.current > 0 && nowMs - lastFrameDispatchRef.current < targetInterval) {
+        return;
+      }
+
       if (isAnalyzingRef.current) return;
       isAnalyzingRef.current = true;
+      const tMainStart = performance.now();
 
       try {
-        // Track media stream status
+        lastFrameDispatchRef.current = nowMs;
+
+        // Track media stream end events
         if (video.srcObject && video.srcObject !== activeStreamRef.current) {
           activeStreamRef.current = video.srcObject;
           const tracks = video.srcObject.getVideoTracks();
@@ -394,182 +684,131 @@ export function useProctor({
           });
         }
 
-        const isLowPerf = isLowPerformanceModeRef.current;
-        const landmarkInterval = isLowPerf ? 600 : 300; // ~1.6 fps (low-perf) or ~3.3 fps (normal)
-        const objectInterval = 2000; // ~0.5 fps
-        const identityInterval = 5000; // ~0.2 fps
+        // Lightweight Web Audio RMS & Two-Speaker Spectral Centroid (~0.2ms)
+        let audioVolume = 0;
+        let speechDetected = false;
+        let twoSpeakerVariance = 0;
 
-        // Only run when landmark interval has elapsed
-        if (nowMs - lastLandmarkTimeRef.current >= landmarkInterval) {
-          lastLandmarkTimeRef.current = nowMs;
-          const t0 = performance.now();
+        if (analyserRef.current) {
+          const bufferLength = analyserRef.current.frequencyBinCount;
+          const dataArray = new Uint8Array(bufferLength);
+          analyserRef.current.getByteFrequencyData(dataArray);
 
-          // 1. Real MediaPipe Face Landmarks & Head Pose
-          let landmarkResult = null;
-          try {
-            landmarkResult = detectFaceLandmarks(video, nowMs);
-          } catch (e) {
-            // Frame detection error
+          let sum = 0;
+          let weightedSum = 0;
+          for (let i = 0; i < bufferLength; i++) {
+            sum += dataArray[i];
+            weightedSum += dataArray[i] * i;
           }
 
-          if (landmarkResult) {
-            const hasFace = landmarkResult.faceCount > 0;
-            const isLookingAway = landmarkResult.isLookingAway;
+          const avgVolume = sum / bufferLength;
+          audioVolume = Number((avgVolume / 128).toFixed(3));
+          speechDetected =
+            audioVolume >= (proctorConfigs.thresholds.audio?.speechThresholdRatio || 0.16);
 
-            setLiveFaceInFrame(hasFace);
-            setLiveGaze(
-              landmarkResult.faceCount === 0
-                ? 'no_face'
-                : isLookingAway
-                ? 'looking_away'
-                : 'centered'
-            );
-            setLiveEyeFocus(
-              landmarkResult.faceCount === 0 ? 0 : isLookingAway ? 40 : 95
-            );
-            setFacePresenceStatus(
-              landmarkResult.faceCount === 0
-                ? 'face_missing'
-                : landmarkResult.faceCount > 1
-                ? 'multiple_faces'
-                : 'face_detected'
-            );
-
-            // Continuous face missing tracking
-            if (landmarkResult.faceCount === 0) {
-              if (!faceMissingStartTimeRef.current) {
-                faceMissingStartTimeRef.current = Date.now();
-              }
-              const missingDurationMs = Date.now() - faceMissingStartTimeRef.current;
-              if (missingDurationMs >= 3000) {
-                setIsFaceMissingLong(true);
-              }
-            } else {
-              faceMissingStartTimeRef.current = null;
-              setIsFaceMissingLong(false);
-              totalFacePresentMsRef.current += landmarkInterval;
+          if (speechDetected && sum > 0) {
+            const centroid = weightedSum / sum;
+            spectralCentroidsRef.current.push(centroid);
+            if (spectralCentroidsRef.current.length > 8) {
+              spectralCentroidsRef.current.shift();
             }
 
-            // 2. Real COCO-SSD Object Detection (~0.5 fps, skipped in low performance mode)
-            let prohibitedObjects = [];
-            if (!isLowPerf && nowMs - lastObjectTimeRef.current >= objectInterval) {
-              lastObjectTimeRef.current = nowMs;
-              try {
-                const objResult = await detectProhibitedObjects(video, 0.5);
-                prohibitedObjects = objResult.prohibitedDetections || [];
-              } catch (e) {
-                // Object detection error
-              }
+            if (spectralCentroidsRef.current.length >= 4) {
+              const centroids = spectralCentroidsRef.current;
+              const meanCentroid = centroids.reduce((a, b) => a + b, 0) / centroids.length;
+              const variance =
+                centroids.reduce((acc, c) => acc + Math.pow(c - meanCentroid, 2), 0) /
+                centroids.length;
+              twoSpeakerVariance = Number((variance / (meanCentroid || 1)).toFixed(3));
             }
+          }
+        }
 
-            // 3. Real Face-API Biometric Identity Verification (~0.2 fps)
-            let identityResult = null;
-            if (
-              referenceEmbedding &&
-              landmarkResult.faceCount === 1 &&
-              nowMs - lastIdentityTimeRef.current >= identityInterval
-            ) {
-              lastIdentityTimeRef.current = nowMs;
-              try {
-                identityResult = await verify(
-                  video,
-                  referenceEmbedding,
-                  proctorConfigs.thresholds?.identity?.maxEmbeddingDistance || 0.5
-                );
-              } catch (e) {
-                // Identity verification error
-              }
-            }
+        // Capture frame capped at <= 480px and transfer zero-copy ImageBitmap to Worker
+        const srcW = video.videoWidth || 480;
+        const srcH = video.videoHeight || 360;
+        const capped = computeCappedDimensions(srcW, srcH, SNAPSHOT_MAX_DIM);
 
-            // Measure inference latency & check for low performance mode (>400ms)
-            const inferenceTime = performance.now() - t0;
-            rollingInferenceTimesRef.current.push(inferenceTime);
-            if (rollingInferenceTimesRef.current.length > 5) {
-              rollingInferenceTimesRef.current.shift();
-            }
+        let transferredBitmap = null;
+        if (typeof createImageBitmap === 'function') {
+          try {
+            transferredBitmap = await createImageBitmap(video, {
+              resizeWidth: capped.width,
+              resizeHeight: capped.height,
+              resizeQuality: 'low'
+            });
+          } catch {
+            // Fallback: plain ImageBitmap without resize options
+            transferredBitmap = await createImageBitmap(video).catch(() => null);
+          }
+        }
 
-            const avgInference =
-              rollingInferenceTimesRef.current.reduce((a, b) => a + b, 0) /
-              rollingInferenceTimesRef.current.length;
+        const audioMetrics = {
+          volume: audioVolume,
+          speechDetected,
+          twoSpeakerVariance,
+          isWriteMode
+        };
 
-            if (avgInference > 400 && !isLowPerformanceModeRef.current) {
-              isLowPerformanceModeRef.current = true;
-              setIsLowPerformanceMode(true);
-              setLatestWarning({
-                type: 'LOW_PERFORMANCE_MODE',
-                severity: 'yellow',
-                message:
-                  '⚡ Low Performance Mode: Inference latency exceeded 400ms. Reduced frame rate and skipped object detection to preserve device stability.',
-                timestamp: new Date().toISOString()
-              });
-            }
-
-            // 4. Web Audio API Spectral & Voice Formant Analysis
-            let audioVolume = 0;
-            let speechDetected = false;
-            let twoSpeakerVariance = 0;
-
-            if (analyserRef.current) {
-              const bufferLength = analyserRef.current.frequencyBinCount;
-              const dataArray = new Uint8Array(bufferLength);
-              analyserRef.current.getByteFrequencyData(dataArray);
-
-              let sum = 0;
-              let weightedSum = 0;
-              for (let i = 0; i < bufferLength; i++) {
-                sum += dataArray[i];
-                weightedSum += dataArray[i] * i;
-              }
-
-              const avgVolume = sum / bufferLength;
-              audioVolume = Number((avgVolume / 128).toFixed(3));
-              speechDetected =
-                audioVolume >= (proctorConfigs.thresholds.audio?.speechThresholdRatio || 0.16);
-
-              if (speechDetected && sum > 0) {
-                const centroid = weightedSum / sum;
-                spectralCentroidsRef.current.push(centroid);
-                if (spectralCentroidsRef.current.length > 8) {
-                  spectralCentroidsRef.current.shift();
-                }
-
-                if (spectralCentroidsRef.current.length >= 4) {
-                  const centroids = spectralCentroidsRef.current;
-                  const meanCentroid = centroids.reduce((a, b) => a + b, 0) / centroids.length;
-                  const variance =
-                    centroids.reduce((acc, c) => acc + Math.pow(c - meanCentroid, 2), 0) /
-                    centroids.length;
-                  const normalizedVariance = variance / (meanCentroid || 1);
-                  twoSpeakerVariance = Number(normalizedVariance.toFixed(3));
-                }
-              }
-            }
-
-            // Send real vision results to web worker for rules & escalation
-            worker.postMessage({
-              type: 'ANALYZE_PROCTOR_DATA',
+        if (transferredBitmap) {
+          isWorkerBusyRef.current = true;
+          worker.postMessage(
+            {
+              type: 'PROCESS_FRAME',
               payload: {
-                faceCount: landmarkResult.faceCount,
-                yaw: landmarkResult.yaw,
-                pitch: landmarkResult.pitch,
-                roll: landmarkResult.roll,
-                irisOffset: landmarkResult.irisOffset,
-                isLookingAway: landmarkResult.isLookingAway,
-                objects: prohibitedObjects,
-                identityResult,
-                audioMetrics: {
-                  volume: audioVolume,
-                  speechDetected,
-                  twoSpeakerVariance,
-                  isWriteMode
-                },
+                bitmap: transferredBitmap,
+                width: capped.width,
+                height: capped.height,
+                nowMs,
+                referenceEmbedding,
+                audioMetrics,
+                timestamp: Date.now()
+              }
+            },
+            [transferredBitmap]
+          );
+        } else if (canvasRef.current) {
+          // Canvas ImageData fallback for environments without createImageBitmap
+          const canvas = canvasRef.current;
+          canvas.width = capped.width;
+          canvas.height = capped.height;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, capped.width, capped.height);
+            const imageData = ctx.getImageData(0, 0, capped.width, capped.height);
+            isWorkerBusyRef.current = true;
+            worker.postMessage({
+              type: 'PROCESS_FRAME',
+              payload: {
+                imageData,
+                width: capped.width,
+                height: capped.height,
+                nowMs,
+                referenceEmbedding,
+                audioMetrics,
                 timestamp: Date.now()
               }
             });
           }
         }
+
+        // Track main-thread per-frame capture cost (target: < 50ms in >95% frames)
+        const mainThreadCost = Number((performance.now() - tMainStart).toFixed(2));
+        mainThreadSamplesRef.current.push(mainThreadCost);
+        if (mainThreadSamplesRef.current.length > 200) {
+          mainThreadSamplesRef.current.shift();
+        }
+        const under50 = mainThreadSamplesRef.current.filter((ms) => ms < 50).length;
+        const under50Pct = Number(
+          ((under50 / mainThreadSamplesRef.current.length) * 100).toFixed(1)
+        );
+        setProctorDebugStats((prev) => ({
+          ...prev,
+          mainThreadTaskMs: mainThreadCost,
+          mainThreadUnder50msPct: under50Pct
+        }));
       } catch (err) {
-        // Frame analysis error
+        isWorkerBusyRef.current = false;
       } finally {
         isAnalyzingRef.current = false;
       }
@@ -577,9 +816,9 @@ export function useProctor({
     [videoRef, isModelsLoading, modelsError, isWriteMode, referenceEmbedding, emitProctorEvent]
   );
 
-  // Sampling driver using requestVideoFrameCallback (with fallback to setInterval)
+  // Sampling driver using requestVideoFrameCallback + adaptive interval timer
   useEffect(() => {
-    if (!isRunning || !isEnabled || isModelsLoading || modelsError) {
+    if (!isRunning || !isEnabled || isModelsLoading || modelsError || isDetectionPaused) {
       if (samplingIntervalRef.current) clearInterval(samplingIntervalRef.current);
       return;
     }
@@ -596,13 +835,13 @@ export function useProctor({
         }
       };
       rVFCIdRef.current = video.requestVideoFrameCallback(onFrame);
-    } else {
-      // Fallback to setInterval
-      samplingIntervalRef.current = setInterval(() => {
-        if (isCancelled) return;
-        runVisionSampling(performance.now());
-      }, 250);
     }
+
+    // Precision heartbeat matching 5 fps (200ms) base rate to guarantee frame cadence
+    samplingIntervalRef.current = setInterval(() => {
+      if (isCancelled) return;
+      runVisionSampling(performance.now());
+    }, 200);
 
     return () => {
       isCancelled = true;
@@ -611,24 +850,50 @@ export function useProctor({
       }
       if (samplingIntervalRef.current) {
         clearInterval(samplingIntervalRef.current);
+        samplingIntervalRef.current = null;
       }
     };
-  }, [isRunning, isEnabled, isModelsLoading, modelsError, runVisionSampling, videoRef]);
+  }, [isRunning, isEnabled, isModelsLoading, modelsError, isDetectionPaused, runVisionSampling, videoRef]);
 
   // ----------------------------------------------------------------
-  // Browser-Behaviour Listeners (Tab switch, blur, fullscreen, devtools, right-click, resize)
+  // Browser-Behaviour Listeners (Tab switch pause + return camera check, blur, fullscreen, devtools)
   // ----------------------------------------------------------------
   useEffect(() => {
     if (!isEnabled || typeof window === 'undefined') return;
 
-    // 1. Tab Switch (visibilitychange) & Window Focus Detection
+    // 1. Tab Switch (visibilitychange): pause detection when hidden, camera check on return
     const handleVisibilityChange = () => {
       if (document.hidden) {
         focusLossStartTimeRef.current = Date.now();
         focusLossTypeRef.current = 'TAB_SWITCH';
         setFocusStatus('tab_switched');
+
+        // Pause detection while tab is hidden
+        isDetectionPausedRef.current = true;
+        setIsDetectionPaused(true);
+        setCameraCheckStatus('idle');
+        if (workerRef.current) {
+          workerRef.current.postMessage({ type: 'PAUSE_DETECTION' });
+        }
+        setProctorDebugStats((prev) => ({
+          ...prev,
+          isDetectionPaused: true,
+          cameraCheckStatus: 'idle'
+        }));
       } else {
-        // Returned to tab
+        // Returned to tab -> resume with a camera check!
+        const camOk = performCameraCheck();
+        isDetectionPausedRef.current = false;
+        setIsDetectionPaused(false);
+        if (workerRef.current) {
+          workerRef.current.postMessage({ type: 'RESUME_DETECTION' });
+        }
+        setProctorDebugStats((prev) => ({
+          ...prev,
+          isDetectionPaused: false,
+          cameraCheckStatus: camOk ? 'passed' : 'failed'
+        }));
+
         if (focusLossStartTimeRef.current) {
           const durationMs = Date.now() - focusLossStartTimeRef.current;
           totalFocusLossMsRef.current += durationMs;
@@ -648,7 +913,9 @@ export function useProctor({
             setLatestWarning({
               type: 'TAB_SWITCH',
               severity: newCount > 1 ? 'orange' : 'yellow',
-              message: `⚠️ Tab Switched: You left the interview window for ${durationSec}s. Repeated violations reduce your trust score. (Logged #${newCount})`,
+              message: `⚠️ Tab Switched: You left the interview window for ${durationSec}s. ${
+                camOk ? 'Camera check verified on return.' : 'Camera verification needed on return.'
+              } (Logged #${newCount})`,
               timestamp: new Date().toISOString()
             });
 
@@ -662,6 +929,7 @@ export function useProctor({
             durationMs,
             metadata: {
               reason: `Candidate returned after tab switch (${durationSec}s)`,
+              cameraCheckPassed: camOk,
               durationMs
             }
           });
@@ -919,7 +1187,7 @@ export function useProctor({
         navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
       }
     };
-  }, [isEnabled, emitProctorEvent, applyTrustDeduction]);
+  }, [isEnabled, emitProctorEvent, applyTrustDeduction, performCameraCheck]);
 
   // Real-Time Integrity Metrics Calculation Loop (Every 1000ms)
   useEffect(() => {
@@ -1273,6 +1541,14 @@ export function useProctor({
     isModelsLoading,
     modelsError,
     isLowPerformanceMode,
+    isLowPowerMode,
+    setLowPowerMode,
+    toggleLowPowerMode,
+    isDetectionPaused,
+    cameraCheckStatus,
+    performCameraCheck,
+    proctorDebugStats,
+    flushEventBatch,
     retryModels: initModels,
     injectDemoEvent,
     latestWarning,

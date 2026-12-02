@@ -30,9 +30,14 @@ export default defineConfig({
       cwd: '../server',
       url: 'http://127.0.0.1:5000/api/health',
       reuseExistingServer: !process.env.CI,
-      timeout: 30000,
+      timeout: 60000,
       stdout: 'pipe',
-      stderr: 'pipe'
+      stderr: 'pipe',
+      env: {
+        ...process.env,
+        USE_MEMORY_DB: process.env.USE_MEMORY_DB || 'true',
+        MOCK_LLM_DELAY_MS: process.env.MOCK_LLM_DELAY_MS || '50'
+      }
     },
     {
       command: 'npx vite --host 127.0.0.1 --port 5173',

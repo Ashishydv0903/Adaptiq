@@ -15,6 +15,7 @@ import { logProctorAction, getSessionAuditLogs } from '../services/proctor/audit
 import { calculateFalsePositiveRates } from '../services/proctor/tuningReport.js';
 import { getIO } from '../services/socket.js';
 import { logger } from '../config/logger.js';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
 
 /**
  * @desc    Save candidate proctoring consent with version number
@@ -115,6 +116,7 @@ export const enrolFaceBiometrics = async (req, res, next) => {
     if (sessionId && mongoose.connection.readyState === 1) {
       await AssessmentSession.findByIdAndUpdate(sessionId, {
         $set: {
+          isProctored: true,
           proctoringEnrolment: enrolmentRecord
         }
       }).catch(() => {});
@@ -281,16 +283,27 @@ export const streamEvidence = async (req, res, next) => {
  */
 export const getActiveProctorSessions = async (req, res, next) => {
   try {
+    const { limit, cursor, skip } = parsePagination(req.query, 20, 100);
     let sessions = [];
+    let paginationMeta = { limit, hasMore: false, nextCursor: null };
 
     if (mongoose.connection.readyState === 1) {
-      sessions = await AssessmentSession.find({
+      const query = {
         status: { $in: ['in_progress', 'paused', 'flagged'] }
-      })
+      };
+      if (cursor && mongoose.Types.ObjectId.isValid(cursor)) {
+        query._id = { $lt: cursor };
+      }
+
+      sessions = await AssessmentSession.find(query)
         .populate('candidateId', 'name email profile.headline profile.avatar')
         .sort({ updatedAt: -1 })
-        .limit(50)
+        .skip(cursor ? 0 : skip)
+        .limit(limit)
+        .select('_id candidateId track targetRole currentRound status onRedPolicy integrityScore integrityStatus abilityTheta currentQuestionIndex totalQuestions startedAt updatedAt proctoringEvents recruiterNotes')
         .lean();
+
+      paginationMeta = buildPaginationMeta(sessions, limit, '_id');
     }
 
     // Format session summaries for dashboard grid
@@ -325,7 +338,13 @@ export const getActiveProctorSessions = async (req, res, next) => {
           orange: orangeAlerts,
           red: redAlerts
         },
-        recentEvents: proctorEvents.slice(-5).reverse(),
+        recentEvents: proctorEvents.slice(-5).reverse().map((ev) => {
+          const { snapshot, ...rest } = ev;
+          return {
+            ...rest,
+            hasSnapshot: Boolean(snapshot)
+          };
+        }),
         recruiterNotes: s.recruiterNotes || []
       };
     });
@@ -334,7 +353,8 @@ export const getActiveProctorSessions = async (req, res, next) => {
       success: true,
       data: {
         count: formatted.length,
-        sessions: formatted
+        sessions: formatted,
+        pagination: paginationMeta
       }
     });
   } catch (error) {
@@ -682,7 +702,10 @@ export const getSessionReviewTimeline = async (req, res, next) => {
         .populate('candidateId', 'name email profile.headline profile.avatar')
         .lean();
 
-      evidenceList = await Evidence.find({ sessionId, isDeleted: false }).lean();
+      evidenceList = await Evidence.find({ sessionId, isDeleted: false })
+        .sort({ createdAt: 1 })
+        .select('sessionId alertId eventType severity mediaType storageProvider fileKey downloadUrl capturedAt expiresAt isDeleted createdAt')
+        .lean();
       reviewQueueItem = await ReviewQueueItem.findOne({ sessionId }).sort({ createdAt: -1 }).lean();
     }
 
@@ -757,7 +780,8 @@ export const getSessionReviewTimeline = async (req, res, next) => {
         timestamp: ev.timestamp,
         offsetSeconds,
         message: ev.message || `${ev.type} alert`,
-        snapshot: ev.snapshot || evidence?.snapshotBase64 || null,
+        snapshot: ev.snapshot || (evidence ? `/api/proctor/evidence/${evidence._id}` : null),
+        hasSnapshot: Boolean(ev.snapshot || evidence),
         evidenceId: evidence?._id || null,
         downloadUrl: evidence ? `/api/proctor/evidence/${evidence._id}` : null,
         reviewLabel: ev.reviewLabel || (ev.isFalsePositive ? 'dismissed' : null),

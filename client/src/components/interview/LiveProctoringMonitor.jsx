@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useImperativeHandle, forwardRef } from 'react';
+import { registerMediaStream, unregisterMediaStream } from '../../utils/mediaStreamRegistry.js';
 import {
   Camera,
   CameraOff,
@@ -15,7 +16,9 @@ import {
   MicOff,
   Users,
   ShieldAlert,
-  Shield
+  Shield,
+  Zap,
+  Cpu
 } from 'lucide-react';
 
 /**
@@ -23,7 +26,7 @@ import {
  * Provides continuous webcam presence and AI proctoring feed during interview sessions,
  * with real-time indicators for Tab/Focus status, Face presence, and Integrity metrics.
  */
-export const LiveProctoringMonitor = ({
+export const LiveProctoringMonitor = forwardRef(({
   sessionId,
   integrityWarnings = 0,
   integrityScore = 100,
@@ -42,40 +45,93 @@ export const LiveProctoringMonitor = ({
   focusRetentionPct = 100,
   cameraAvailable = true,
   micAvailable = true,
-  trustDeductions = []
-}) => {
+  trustDeductions = [],
+  // Off-main-thread adaptive performance & power controls
+  isLowPowerMode = false,
+  onToggleLowPowerMode = () => {},
+  isDetectionPaused = false,
+  cameraCheckStatus = 'idle',
+  proctorDebugStats = null
+}, ref) => {
   const [isStreaming, setIsStreaming] = useState(false);
   const [cameraPermission, setCameraPermission] = useState('prompt'); // 'prompt' | 'granted' | 'denied'
   const [isMinimized, setIsMinimized] = useState(false);
+  const [showDebugPanel, setShowDebugPanel] = useState(false);
   const [error, setError] = useState('');
 
   const internalVideoRef = useRef(null);
   const videoRef = externalVideoRef || internalVideoRef;
   const streamRef = useRef(null);
+  const isMountedRef = useRef(true);
 
   const displayTrustScore = trustScore !== undefined ? trustScore : integrityScore;
 
+  // Expose methods to parent components (InterviewScreen) via imperative ref
+  useImperativeHandle(ref, () => ({
+    startCamera: () => startCamera(),
+    stopCamera: () => stopCamera(),
+    isStreaming: () => isStreaming,
+    getStream: () => streamRef.current
+  }), [isStreaming]);
+
   // Automatically start camera on mount for continuous monitoring
   useEffect(() => {
+    isMountedRef.current = true;
     // 250ms delay to allow previous unmounted stream to release hardware cleanly
     const timer = setTimeout(() => {
-      startCamera();
+      if (isMountedRef.current) {
+        startCamera();
+      }
     }, 250);
 
     return () => {
+      isMountedRef.current = false;
       clearTimeout(timer);
       stopCamera();
     };
   }, []);
 
+  // Continuous camera stream health check: Detects if camera was closed externally or track stopped
+  useEffect(() => {
+    const healthInterval = setInterval(() => {
+      if (streamRef.current) {
+        const videoTracks = streamRef.current.getVideoTracks();
+        const hasLiveTrack = videoTracks.some((t) => t.readyState === 'live' && !t.muted);
+        if (!hasLiveTrack && isStreaming) {
+          setIsStreaming(false);
+          onCameraStatusChange(false);
+        } else if (hasLiveTrack && !isStreaming) {
+          setIsStreaming(true);
+          onCameraStatusChange(true);
+        }
+      } else if (isStreaming) {
+        setIsStreaming(false);
+        onCameraStatusChange(false);
+      }
+    }, 1000);
+
+    return () => clearInterval(healthInterval);
+  }, [isStreaming, onCameraStatusChange]);
+
   const startCamera = async () => {
     setError('');
+    if (!isMountedRef.current) return;
+
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setError('Your browser does not support webcam capture.');
         setCameraPermission('denied');
         onCameraStatusChange(false);
         return;
+      }
+
+      // Stop any existing stream before acquiring a new one
+      if (streamRef.current) {
+        try {
+          streamRef.current.getTracks().forEach((track) => track.stop());
+          unregisterMediaStream(streamRef.current);
+        } catch (e) {}
+        streamRef.current = null;
       }
 
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -87,23 +143,52 @@ export const LiveProctoringMonitor = ({
         audio: false
       });
 
+      // If component unmounted while awaiting getUserMedia, terminate hardware tracks immediately!
+      if (!isMountedRef.current) {
+        try {
+          stream.getTracks().forEach((track) => track.stop());
+        } catch (e) {}
+        return;
+      }
+
+      registerMediaStream(stream);
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
+
+      // Attach track lifecycle listeners to detect camera closure / external termination
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          setIsStreaming(false);
+          onCameraStatusChange(false);
+        };
+        track.onmute = () => {
+          setIsStreaming(false);
+          onCameraStatusChange(false);
+        };
+        track.onunmute = () => {
+          if (isMountedRef.current) {
+            setIsStreaming(true);
+            onCameraStatusChange(true);
+          }
+        };
+      });
+
       setIsStreaming(true);
       setCameraPermission('granted');
       onCameraStatusChange(true);
     } catch (err) {
+      if (!isMountedRef.current) return;
       console.warn('Webcam stream error:', err.name, err.message);
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
         setError('Camera permission was blocked. Please allow camera access in your browser address bar.');
         setCameraPermission('denied');
       } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        setError('No webcam detected on this device. Screen & audio focus monitoring remains active.');
+        setError('No webcam detected on this device. Continuous proctoring requires an active camera.');
         setCameraPermission('denied');
       } else {
-        setError('Unable to initialize webcam for monitoring.');
+        setError('Unable to initialize webcam for continuous monitoring.');
         setCameraPermission('denied');
       }
       setIsStreaming(false);
@@ -113,10 +198,20 @@ export const LiveProctoringMonitor = ({
 
   const stopCamera = () => {
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
+      try {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        unregisterMediaStream(streamRef.current);
+      } catch (e) {}
       streamRef.current = null;
     }
-    if (videoRef.current) {
+    if (videoRef.current && videoRef.current.srcObject) {
+      try {
+        const s = videoRef.current.srcObject;
+        if (s.getTracks) {
+          s.getTracks().forEach((track) => track.stop());
+        }
+        unregisterMediaStream(s);
+      } catch (e) {}
       videoRef.current.srcObject = null;
     }
     setIsStreaming(false);
@@ -191,6 +286,39 @@ export const LiveProctoringMonitor = ({
               )}
             </div>
           )}
+          <button
+            type="button"
+            onClick={() => onToggleLowPowerMode()}
+            aria-pressed={isLowPowerMode}
+            data-testid="low-power-toggle"
+            className={`px-2 py-1 rounded-lg text-[10px] font-semibold border flex items-center gap-1 transition ${
+              isLowPowerMode
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                : 'bg-[#0B192C] text-slate-300 border-[#1B3A60] hover:border-[#52D68A]/40'
+            }`}
+            title="Toggle Low-Power Mode (reduces vision inference FPS to save CPU/battery)"
+          >
+            <Zap className={`w-3 h-3 ${isLowPowerMode ? 'text-amber-400' : 'text-slate-400'}`} />
+            <span className="hidden sm:inline">{isLowPowerMode ? 'Low Power' : '5 FPS'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowDebugPanel((prev) => !prev)}
+            data-testid="proctor-debug-toggle"
+            className={`px-2 py-1 rounded-lg text-[10px] font-mono border flex items-center gap-1 transition ${
+              showDebugPanel
+                ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                : 'bg-[#0B192C] text-slate-400 border-[#1B3A60] hover:text-slate-200'
+            }`}
+            title="Toggle Proctor Performance Debug Panel"
+          >
+            <Cpu className="w-3 h-3" />
+            <span>
+              {proctorDebugStats ? `${Number(proctorDebugStats.frameCostMs || 0).toFixed(1)}ms` : 'Debug'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => setIsMinimized(!isMinimized)}
@@ -428,10 +556,90 @@ export const LiveProctoringMonitor = ({
               </div>
             </div>
           </div>
+
+          {/* Camera Check on Return & Tab-Hidden Pause Banner */}
+          {(isDetectionPaused || cameraCheckStatus === 'checking' || cameraCheckStatus === 'passed') && (
+            <div
+              data-testid="proctor-camera-check-banner"
+              className={`px-3 py-1.5 rounded-xl border text-[11px] flex items-center justify-between ${
+                isDetectionPaused
+                  ? 'bg-slate-900/90 border-slate-700 text-slate-300'
+                  : cameraCheckStatus === 'passed'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              }`}
+            >
+              <span>
+                {isDetectionPaused
+                  ? '⏸ Detection paused while tab hidden'
+                  : cameraCheckStatus === 'passed'
+                  ? '📸 Camera check verified on return'
+                  : '🔍 Running camera check...'}
+              </span>
+              <span className="font-mono text-[10px] uppercase">{cameraCheckStatus}</span>
+            </div>
+          )}
+
+          {/* Proctor Debug Panel (Measured Per-Frame Cost, Adaptive FPS & Batch Queue) */}
+          {showDebugPanel && (
+            <div
+              data-testid="proctor-debug-panel"
+              className="bg-[#071322] border border-indigo-500/30 rounded-xl p-2.5 text-[10px] font-mono space-y-1.5 text-slate-300"
+            >
+              <div className="flex items-center justify-between text-indigo-300 font-bold border-b border-indigo-500/20 pb-1">
+                <span>Proctor Worker Debug Telemetry</span>
+                <span>{proctorDebugStats?.inferenceLocation || 'web-worker-offscreen'}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                <div>
+                  Per-Frame Cost:{' '}
+                  <strong className="text-[#52D68A]">
+                    {Number(proctorDebugStats?.frameCostMs || 0).toFixed(1)} ms
+                  </strong>
+                </div>
+                <div>
+                  Avg / p95 Cost:{' '}
+                  <strong className="text-white">
+                    {Number(proctorDebugStats?.avgFrameCostMs || 0).toFixed(1)} /{' '}
+                    {Number(proctorDebugStats?.p95FrameCostMs || 0).toFixed(1)} ms
+                  </strong>
+                </div>
+                <div>
+                  Main Thread Capture:{' '}
+                  <strong className="text-sky-300">
+                    {Number(proctorDebugStats?.mainThreadTaskMs || 0).toFixed(2)} ms
+                  </strong>{' '}
+                  ({proctorDebugStats?.mainThreadUnder50msPct ?? 100}% &lt;50ms)
+                </div>
+                <div>
+                  Cadence (LM / Obj):{' '}
+                  <strong className="text-white">
+                    {proctorDebugStats?.landmarkFps ?? 5}fps / {proctorDebugStats?.objectFps ?? 1}fps
+                  </strong>
+                </div>
+                <div>
+                  Throttle / Power:{' '}
+                  <strong className={proctorDebugStats?.isThrottled ? 'text-amber-300' : 'text-[#52D68A]'}>
+                    {isLowPowerMode
+                      ? 'Low-Power'
+                      : proctorDebugStats?.isThrottled
+                      ? `Throttled (T${proctorDebugStats?.throttleLevel})`
+                      : 'Normal'}
+                  </strong>
+                </div>
+                <div>
+                  2s Batch Queue:{' '}
+                  <strong className="text-white">{proctorDebugStats?.batchedEventsPending ?? 0} pending</strong>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>
   );
-};
+});
+
+LiveProctoringMonitor.displayName = 'LiveProctoringMonitor';
 
 export default LiveProctoringMonitor;

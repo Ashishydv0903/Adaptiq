@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { generateStructuredJson, PROMPT_VERSIONS, LLMUnavailableError } from '../llm/index.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
+import { scoringCache } from '../cache/scoringCache.js';
 
 export const RUBRIC_PROMPT_VERSION = PROMPT_VERSIONS.RUBRIC_SCORER;
 
@@ -53,7 +54,7 @@ export function verifyQuoteInAnswer(quote, candidateAnswer) {
     return true;
   }
 
-  // Sub-phrase match for longer quotes (e.g. 5+ consecutive words)
+  // Sub-phrase match for longer quotes (e.g. 4+ consecutive words)
   const quoteWords = normalizedQuote.split(' ');
   if (quoteWords.length >= 4) {
     const chunk = quoteWords.slice(0, 4).join(' ');
@@ -135,47 +136,129 @@ Return pure valid JSON matching this schema:
 }
 
 /**
- * Executes a single evaluation pass with strict JSON validation
+ * Executes a single evaluation pass with per-call timeout, AbortController, and 1 retry with jitter.
  */
-async function runSingleRubricPass({ question, candidateAnswer, passIndex }) {
+async function runSingleRubricPassWithTimeoutAndRetry({
+  question,
+  candidateAnswer,
+  passIndex,
+  timeoutMs = 8000,
+  maxRetries = 1
+}) {
   const prompt = buildRubricScorerPrompt({ question, candidateAnswer });
   const model = env.GEMINI_MODEL || 'gemini-1.5-flash';
 
-  const fallback = {
-    correctness: {
-      score: 7.5,
-      justification: 'Evaluated based on standard benchmark criteria.',
-      evidenceQuotes: []
-    },
-    depth: {
-      score: 7.0,
-      justification: 'Demonstrates foundational grasp of key concepts.',
-      evidenceQuotes: []
-    },
-    clarity: {
-      score: 8.0,
-      justification: 'Well-structured response with coherent flow.',
-      evidenceQuotes: []
-    },
-    completeness: {
-      score: 7.0,
-      justification: 'Covers major requirements with minor omissions.',
-      evidenceQuotes: []
-    },
-    relevance: {
-      score: 8.5,
-      justification: 'Directly addresses prompt requirements.',
-      evidenceQuotes: []
+  let attempt = 0;
+  let lastError = null;
+
+  while (attempt <= maxRetries) {
+    const controller = new AbortController();
+    let timeoutId = null;
+
+    try {
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = setTimeout(() => {
+          const timeoutErr = new Error(`LLM rubric pass ${passIndex + 1} timed out after ${timeoutMs}ms`);
+          timeoutErr.name = 'TimeoutError';
+          timeoutErr.code = 'ETIMEDOUT';
+          controller.abort(timeoutErr);
+          reject(timeoutErr);
+        }, timeoutMs);
+      });
+
+      const responsePromise = generateStructuredJson(prompt, RubricEvaluationSchema, {
+        temperature: 0,
+        model,
+        signal: controller.signal
+      });
+
+      const response = await Promise.race([responsePromise, timeoutPromise]);
+      clearTimeout(timeoutId);
+
+      const rawLength = response.raw ? response.raw.length : 350;
+      return {
+        data: response.data,
+        promptLength: prompt.length,
+        rawLength
+      };
+    } catch (err) {
+      if (timeoutId) clearTimeout(timeoutId);
+      lastError = err;
+      attempt++;
+
+      if (attempt <= maxRetries) {
+        // ONE retry with jitter (100ms - 300ms)
+        const jitterMs = Math.floor(Math.random() * 200) + 100;
+        logger.warn(
+          `[RubricScorer] Pass ${passIndex + 1} attempt ${attempt} failed (${err.message}). Retrying with jitter in ${jitterMs}ms...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, jitterMs));
+      }
     }
-  };
+  }
 
-  const response = await generateStructuredJson(prompt, RubricEvaluationSchema, {
-    temperature: 0,
-    model,
-    fallback
-  });
+  throw lastError;
+}
 
-  return response.data;
+/**
+ * Checks whether adaptive multi-pass rule requires running the other 2 passes.
+ * Conditions:
+ * 1. Session is flagged -> 3 passes
+ * 2. Answer is long (wordCount >= 80 or length >= 500)
+ * 3. First pass is near a decision boundary (near 6.0 pass mark, or within [5.5, 6.5] or [6.8, 7.2])
+ * 4. First pass confidence < 0.80 (unverified quotes or short/vague)
+ *
+ * @param {Object} params
+ * @returns {{ shouldRunMultiPass: boolean, reason: string }}
+ */
+export function checkShouldRunMultiPasses({ firstPass, candidateAnswer, isFlaggedSession = false }) {
+  if (isFlaggedSession) {
+    return { shouldRunMultiPass: true, reason: 'flagged_session' };
+  }
+
+  const words = (candidateAnswer || '').trim().split(/\s+/).filter(Boolean);
+  const wordCount = words.length;
+
+  // 1. Long answer
+  if (wordCount >= 80 || (candidateAnswer || '').length >= 500) {
+    return { shouldRunMultiPass: true, reason: 'long_answer' };
+  }
+
+  // 2. Near decision boundary (within ±0.6 of 6.0 or ±0.4 of 7.0)
+  const scores = Object.values(firstPass || {}).map((dim) => (typeof dim?.score === 'number' ? dim.score : 5.0));
+  const avgScore = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : 5.0;
+
+  const nearBoundary =
+    (avgScore >= 5.5 && avgScore <= 6.5) ||
+    (avgScore >= 6.8 && avgScore <= 7.2) ||
+    scores.some((s) => s >= 5.5 && s <= 6.5);
+
+  if (nearBoundary) {
+    return { shouldRunMultiPass: true, reason: 'near_decision_boundary' };
+  }
+
+  // 3. Low confidence (< 0.80)
+  let totalQuotes = 0;
+  let verifiedQuotes = 0;
+  for (const dim of Object.values(firstPass || {})) {
+    const quotes = dim?.evidenceQuotes || [];
+    totalQuotes += quotes.length;
+    for (const q of quotes) {
+      if (verifyQuoteInAnswer(q, candidateAnswer)) {
+        verifiedQuotes++;
+      }
+    }
+  }
+
+  const quoteRatio = totalQuotes > 0 ? verifiedQuotes / totalQuotes : 0.6;
+  const wordRatio = Math.min(1.0, wordCount / 25);
+  const estimatedConfidence = quoteRatio * 0.6 + wordRatio * 0.4;
+
+  if (estimatedConfidence < 0.80) {
+    return { shouldRunMultiPass: true, reason: 'low_confidence' };
+  }
+
+  return { shouldRunMultiPass: false, reason: 'single_pass_optimal' };
 }
 
 /**
@@ -274,37 +357,169 @@ export function evaluateRubricHeuristic({ question, candidateAnswer = '' }) {
     evaluatedBy: 'heuristic',
     isHeuristic: true,
     runCount: 1,
+    meta: {
+      latencyMs: 1,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: 0,
+      passesRun: 0,
+      cacheHit: false
+    },
     evaluatedAt: new Date().toISOString()
   };
 }
 
 /**
  * Evaluates candidate answer across 5 rubric dimensions:
- * - Runs 3 times at temperature 0
- * - Computes median score and variance for each dimension
- * - Verifies evidence quotes against the candidate answer
- * - Attaches promptVersion and model
+ * - Checks 24-hour cache for identical evaluations
+ * - Adaptive passes: runs 1 pass, then checks if 2 extra passes needed
+ * - Per-call timeout (default 8s) with AbortController and 1 retry with jitter
+ * - Falls back to local heuristic model on failure/timeout
+ * - Computes median, variance, verified quotes, and telemetry meta
  *
  * @param {Object} params
  * @param {Object} params.question - Question object with title, prompt, idealAnswer
  * @param {string} params.candidateAnswer - Candidate's written answer
- * @param {number} [params.runCount=3] - Number of runs (defaults to 3)
+ * @param {number} [params.runCount] - Forced run count override (default: adaptive)
+ * @param {boolean} [params.adaptive] - Whether adaptive passes are enabled (default: true if runCount is undefined)
+ * @param {boolean} [params.isFlaggedSession=false] - If flagged, forces 3 passes
+ * @param {number} [params.timeoutMs=8000] - Per-call timeout in ms
+ * @param {number} [params.maxRetries=1] - Number of retries on timeout/error
+ * @param {Object} [params.options]
  * @returns {Promise<Object>} Aggregated rubric evaluation
  */
-export async function evaluateRubric({ question, candidateAnswer, runCount = 3 }) {
+export async function evaluateRubric({
+  question,
+  candidateAnswer,
+  runCount,
+  adaptive,
+  isFlaggedSession = false,
+  timeoutMs = parseInt(process.env.LLM_PER_CALL_TIMEOUT_MS, 10) || 8000,
+  maxRetries = 1,
+  options = {}
+}) {
+  const startTime = Date.now();
   const model = env.GEMINI_MODEL || 'gemini-1.5-flash';
   const dimensions = ['correctness', 'depth', 'clarity', 'completeness', 'relevance'];
+  const promptVersion = RUBRIC_PROMPT_VERSION;
+
+  // 1. Check 24-hour cache
+  const cacheKey = scoringCache.generateKey({
+    promptVersion,
+    model,
+    questionId: question?._id || question?.id,
+    candidateAnswer
+  });
+
+  if (!options.bypassCache) {
+    const cached = scoringCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  // Determine whether to use adaptive pass logic
+  // If runCount is explicitly passed and adaptive is not true, respect runCount
+  const useAdaptive = adaptive === true || (runCount === undefined && adaptive !== false);
+  const flagged = Boolean(isFlaggedSession || options.isFlaggedSession);
 
   try {
-    // Execute runCount passes in parallel
-    const passPromises = [];
-    for (let i = 0; i < runCount; i++) {
-      passPromises.push(runSingleRubricPass({ question, candidateAnswer, passIndex: i }));
+    const rawRuns = [];
+    let totalPromptChars = 0;
+    let totalCompletionChars = 0;
+
+    if (!useAdaptive) {
+      // Fixed run count mode (e.g. forced 3 runs)
+      const count = runCount || 3;
+      const passPromises = [];
+      for (let i = 0; i < count; i++) {
+        passPromises.push(
+          runSingleRubricPassWithTimeoutAndRetry({
+            question,
+            candidateAnswer,
+            passIndex: i,
+            timeoutMs,
+            maxRetries
+          })
+        );
+      }
+      const results = await Promise.all(passPromises);
+      for (const res of results) {
+        rawRuns.push(res.data);
+        totalPromptChars += res.promptLength;
+        totalCompletionChars += res.rawLength;
+      }
+    } else if (flagged) {
+      // Flagged session: always run all 3 passes
+      const passPromises = [];
+      for (let i = 0; i < 3; i++) {
+        passPromises.push(
+          runSingleRubricPassWithTimeoutAndRetry({
+            question,
+            candidateAnswer,
+            passIndex: i,
+            timeoutMs,
+            maxRetries
+          })
+        );
+      }
+      const results = await Promise.all(passPromises);
+      for (const res of results) {
+        rawRuns.push(res.data);
+        totalPromptChars += res.promptLength;
+        totalCompletionChars += res.rawLength;
+      }
+    } else {
+      // Adaptive mode: Run Pass 1 first
+      const pass1 = await runSingleRubricPassWithTimeoutAndRetry({
+        question,
+        candidateAnswer,
+        passIndex: 0,
+        timeoutMs,
+        maxRetries
+      });
+
+      rawRuns.push(pass1.data);
+      totalPromptChars += pass1.promptLength;
+      totalCompletionChars += pass1.rawLength;
+
+      // Evaluate whether to trigger the other 2 passes
+      const decision = checkShouldRunMultiPasses({
+        firstPass: pass1.data,
+        candidateAnswer,
+        isFlaggedSession: false
+      });
+
+      if (decision.shouldRunMultiPass) {
+        // Run Pass 2 and Pass 3 in parallel
+        const extraPromises = [
+          runSingleRubricPassWithTimeoutAndRetry({
+            question,
+            candidateAnswer,
+            passIndex: 1,
+            timeoutMs,
+            maxRetries
+          }),
+          runSingleRubricPassWithTimeoutAndRetry({
+            question,
+            candidateAnswer,
+            passIndex: 2,
+            timeoutMs,
+            maxRetries
+          })
+        ];
+
+        const extraResults = await Promise.all(extraPromises);
+        for (const res of extraResults) {
+          rawRuns.push(res.data);
+          totalPromptChars += res.promptLength;
+          totalCompletionChars += res.rawLength;
+        }
+      }
     }
 
-    const rawRuns = await Promise.all(passPromises);
-
-    // Group scores by dimension
+    // Group scores by dimension & compute statistics
     const dimensionStats = {};
     const medianRubricScores = {};
     const dimensionDetails = {};
@@ -318,7 +533,7 @@ export async function evaluateRubric({ question, candidateAnswer, runCount = 3 }
       medianRubricScores[dim] = median;
       totalVariance += variance;
 
-      // Use the run whose score is closest to the median for justification & quotes
+      // Representative run closest to median
       let bestRunIndex = 0;
       let minDiff = Infinity;
       for (let i = 0; i < rawRuns.length; i++) {
@@ -334,7 +549,6 @@ export async function evaluateRubric({ question, candidateAnswer, runCount = 3 }
         evidenceQuotes: []
       };
 
-      // Verify evidence quotes exist in the candidate answer
       const rawQuotes = representative.evidenceQuotes || [];
       const verifiedQuotes = [];
       const quoteVerificationDetails = [];
@@ -347,45 +561,67 @@ export async function evaluateRubric({ question, candidateAnswer, runCount = 3 }
         }
       }
 
-      // REQUIREMENT: Discard quotes not found in the answer
       dimensionDetails[dim] = {
         score: median,
         variance,
         mean,
         justification: representative.justification,
-        evidenceQuotes: verifiedQuotes, // Unverified quotes are discarded
+        evidenceQuotes: verifiedQuotes,
         verifiedQuotes,
         quoteVerificationDetails
       };
     }
 
     const averageVariance = Number((totalVariance / dimensions.length).toFixed(4));
+    const latencyMs = Math.max(1, Date.now() - startTime);
 
-    return {
+    // Token estimation & Gemini 1.5 Flash cost calculation ($0.075 / 1M in, $0.30 / 1M out)
+    const promptTokens = Math.max(10, Math.ceil(totalPromptChars / 4));
+    const completionTokens = Math.max(10, Math.ceil(totalCompletionChars / 4));
+    const totalTokens = promptTokens + completionTokens;
+    const estimatedCostUsd = Number(((promptTokens * 0.000000075) + (completionTokens * 0.0000003)).toFixed(6));
+
+    const result = {
       rubricScores: medianRubricScores,
       dimensionDetails,
       dimensionStats,
       averageVariance,
       totalVariance: Number(totalVariance.toFixed(4)),
-      promptVersion: RUBRIC_PROMPT_VERSION,
+      promptVersion,
       model,
       evaluatedBy: 'llm',
       isHeuristic: false,
       runCount: rawRuns.length,
+      meta: {
+        latencyMs,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        estimatedCostUsd,
+        passesRun: rawRuns.length,
+        cacheHit: false
+      },
       evaluatedAt: new Date().toISOString()
     };
+
+    // Store in 24-hour cache
+    scoringCache.set(cacheKey, result);
+
+    return result;
   } catch (error) {
-    if (error instanceof LLMUnavailableError || error.name === 'LLMUnavailableError') {
-      logger.warn(`[RubricScorer] LLM unavailable (${error.message}). Falling back to local heuristic scorer.`);
-      return evaluateRubricHeuristic({ question, candidateAnswer });
-    }
-    throw error;
+    logger.warn(
+      `[RubricScorer] LLM rubric evaluation failed or timed out (${error.message}). Falling back to local heuristic scorer.`
+    );
+    const heuristic = evaluateRubricHeuristic({ question, candidateAnswer });
+    heuristic.meta.latencyMs = Date.now() - startTime;
+    return heuristic;
   }
 }
 
 export default {
   evaluateRubric,
   evaluateRubricHeuristic,
+  checkShouldRunMultiPasses,
   verifyQuoteInAnswer,
   calculateMedianAndVariance,
   normalizeTextForSearch,

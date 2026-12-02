@@ -9,6 +9,8 @@ export const MascotRobot = ({ className = 'w-full max-w-[420px] h-auto' }) => {
     <div className={`relative flex items-center justify-center select-none ${className}`}>
       <svg
         viewBox="0 0 500 500"
+        width="460"
+        height="460"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         className="w-full h-auto drop-shadow-2xl"

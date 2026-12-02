@@ -1,0 +1,66 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: adaptiq-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - adaptiq_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    container_name: adaptiq-redis
+    profiles: ["redis"]
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - adaptiq_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: adaptiq-app
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "${PORT:-5000}:5000"
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      SERVE_CLIENT_DIST: "true"
+      AUTO_SEED_DEMO: ${AUTO_SEED_DEMO:-true}
+      DEMO_MODE: ${DEMO_MODE:-true}
+      MONGO_URI: mongodb://mongo:27017/adaptiq
+      JWT_SECRET: ${JWT_SECRET:-adaptiq_demo_jwt_secret_key_change_in_prod_32c}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-adaptiq_demo_refresh_secret_key_change_in_prod_32c}
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:5000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      REDIS_URL: ${REDIS_URL:-}
+      JUDGE0_URL: ${JUDGE0_URL:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+volumes:
+  adaptiq_mongo_data:
+  adaptiq_redis_data:

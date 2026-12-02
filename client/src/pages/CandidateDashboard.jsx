@@ -2,7 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
+import { useSafeQuery } from '../lib/queryClient';
 import { Button, Card, Badge, SkeletonCard, EmptyState, ErrorState } from '../components/ui';
+import { stopAllMediaStreams } from '../utils/mediaStreamRegistry';
 import {
   FileText,
   Compass,
@@ -63,14 +65,17 @@ export const CandidateDashboard = () => {
 
   // Past Sessions History State
   const [pastSessions, setPastSessions] = useState([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState(null);
 
-  // Load saved resume, active session, leaderboard and past sessions from database on mount
-  const fetchDashboardData = async () => {
-    try {
-      setLoadingHistory(true);
-      setHistoryError(null);
+  // Fetch saved resume, active session, leaderboard, and past sessions via TanStack Query
+  const {
+    data: dashboardData,
+    isLoading: loadingHistory,
+    error: historyQueryError,
+    refetch: fetchDashboardData
+  } = useSafeQuery({
+    queryKey: ['candidate', 'dashboard'],
+    queryFn: async () => {
       const [resumeRes, historyRes, activeRes, leaderboardRes] = await Promise.allSettled([
         api.get('/users/resume'),
         api.get('/sessions/my/history'),
@@ -78,40 +83,47 @@ export const CandidateDashboard = () => {
         api.get('/users/leaderboard')
       ]);
 
-      if (resumeRes.status === 'fulfilled' && resumeRes.value?.data?.data) {
-        const { resumeText: savedText, resumeFileName: savedName, resumeUpdatedAt: savedDate, savedJDText } = resumeRes.value.data.data;
-        if (savedText) {
-          setResumeText(savedText);
-          setResumeFileName(savedName || 'saved_resume.txt');
-          setResumeUpdatedAt(savedDate);
-        }
-        if (savedJDText) {
-          setJdText(savedJDText);
-        }
-      }
-
-      if (historyRes.status === 'fulfilled' && historyRes.value?.data?.data?.sessions) {
-        setPastSessions(historyRes.value.data.data.sessions);
-      } else if (historyRes.status === 'rejected') {
-        setHistoryError('Could not load past sessions. Please retry.');
-      }
-
-      if (activeRes.status === 'fulfilled' && activeRes.value?.data?.data?.session) {
-        setActiveSession(activeRes.value.data.data.session);
-      } else {
-        setActiveSession(null);
-      }
-
-      if (leaderboardRes.status === 'fulfilled' && leaderboardRes.value?.data?.data?.leaderboard) {
-        setLeaderboard(leaderboardRes.value.data.data.leaderboard);
-      }
-    } catch (err) {
-      console.warn('Dashboard data fetch warning:', err.message);
-      setHistoryError(err.message || 'Error loading dashboard data');
-    } finally {
-      setLoadingHistory(false);
+      return {
+        resume: resumeRes.status === 'fulfilled' ? resumeRes.value?.data?.data : null,
+        sessions: historyRes.status === 'fulfilled' ? (historyRes.value?.data?.data?.sessions || []) : null,
+        sessionsRejected: historyRes.status === 'rejected',
+        activeSession: activeRes.status === 'fulfilled' ? (activeRes.value?.data?.data?.session || null) : null,
+        leaderboard: leaderboardRes.status === 'fulfilled' ? (leaderboardRes.value?.data?.data?.leaderboard || []) : []
+      };
     }
-  };
+  });
+
+  useEffect(() => {
+    if (!dashboardData) return;
+
+    if (dashboardData.resume) {
+      const { resumeText: savedText, resumeFileName: savedName, resumeUpdatedAt: savedDate, savedJDText } = dashboardData.resume;
+      if (savedText) {
+        setResumeText(savedText);
+        setResumeFileName(savedName || 'saved_resume.txt');
+        setResumeUpdatedAt(savedDate);
+      }
+      if (savedJDText) {
+        setJdText(savedJDText);
+      }
+    }
+
+    if (dashboardData.sessions) {
+      setPastSessions(dashboardData.sessions);
+      setHistoryError(null);
+    } else if (dashboardData.sessionsRejected) {
+      setHistoryError('Could not load past sessions. Please retry.');
+    }
+
+    setActiveSession(dashboardData.activeSession);
+    setLeaderboard(dashboardData.leaderboard || []);
+  }, [dashboardData]);
+
+  useEffect(() => {
+    if (historyQueryError) {
+      setHistoryError(historyQueryError.message || 'Error loading dashboard data');
+    }
+  }, [historyQueryError]);
 
   const handleToggleLeaderboard = async () => {
     try {
@@ -127,7 +139,8 @@ export const CandidateDashboard = () => {
   };
 
   useEffect(() => {
-    fetchDashboardData();
+    // Unconditionally release any lingering media streams (webcam/mic) from prior interview sessions
+    stopAllMediaStreams();
   }, []);
 
   // Save/Replace resume in database
@@ -861,7 +874,7 @@ WHAT WE LOOK FOR:
           <ErrorState
             title="Unable to load interview history"
             message={historyError}
-            onRetry={fetchDashboardData}
+            onRetry={() => fetchDashboardData()}
           />
         ) : pastSessions.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

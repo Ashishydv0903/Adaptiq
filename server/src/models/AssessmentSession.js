@@ -322,5 +322,10 @@ const assessmentSessionSchema = new mongoose.Schema(
   }
 );
 
+// Performance compound indexes
+assessmentSessionSchema.index({ candidateId: 1, createdAt: -1 });
+assessmentSessionSchema.index({ status: 1, createdAt: -1 });
+assessmentSessionSchema.index({ track: 1, status: 1 });
+
 export const AssessmentSession = mongoose.model('AssessmentSession', assessmentSessionSchema);
 export default AssessmentSession;

@@ -20,6 +20,11 @@ import { env } from '../../config/env.js';
 describe('Phase R2: Judge0 Integration Service Suite', () => {
   const JUDGE0_BASE_URL = env.JUDGE0_API_URL || 'http://localhost:2358';
 
+  beforeAll(() => {
+    if (!nock.isActive()) nock.activate();
+    nock.enableNetConnect();
+  });
+
   beforeEach(() => {
     nock.cleanAll();
   });

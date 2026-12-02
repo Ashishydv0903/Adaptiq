@@ -5,7 +5,6 @@
  * and iris gaze offsets.
  */
 
-import { FilesetResolver, FaceLandmarker } from '@mediapipe/tasks-vision';
 import { deriveHeadPoseFromMatrix, calculateIrisOffset } from './poseMath.js';
 
 let landmarkerInstance = null;
@@ -13,12 +12,13 @@ let initPromise = null;
 
 /**
  * Initializes and returns the MediaPipe FaceLandmarker singleton.
+ * Dynamically imports @mediapipe/tasks-vision on demand.
  * Fails loudly if model or wasm assets cannot be loaded.
  *
  * @param {Object} [options]
  * @param {string} [options.wasmPath='/models/mediapipe/wasm']
  * @param {string} [options.modelPath='/models/mediapipe/face_landmarker.task']
- * @returns {Promise<FaceLandmarker>}
+ * @returns {Promise<any>}
  */
 export async function initFaceLandmarker({
   wasmPath = '/models/mediapipe/wasm',
@@ -33,6 +33,7 @@ export async function initFaceLandmarker({
 
   initPromise = (async () => {
     try {
+      const { FilesetResolver, FaceLandmarker } = await import('@mediapipe/tasks-vision');
       const visionWasm = await FilesetResolver.forVisionTasks(wasmPath);
 
       let landmarker = null;
@@ -67,7 +68,7 @@ export async function initFaceLandmarker({
     } catch (err) {
       initPromise = null;
       console.error('Fatal: Failed to load MediaPipe FaceLandmarker:', err);
-      throw new Error(`MediaPipe FaceLandmarker failed to load from ${modelPath}: ${err.message}`);
+      throw new Error(`MediaPipe FaceLandmarker failed to load from ${modelPath}: ${err.message}`, { cause: err });
     }
   })();
 

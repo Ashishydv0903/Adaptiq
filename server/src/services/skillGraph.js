@@ -6,7 +6,10 @@
 
 import Graphology from 'graphology';
 const DirectedGraph = Graphology.DirectedGraph || Graphology.default?.DirectedGraph || Graphology;
+import mongoose from 'mongoose';
+import { Skill } from '../models/Skill.js';
 import { comprehensiveSkills } from '../seed/skillsData.js';
+import poolCache from './cache/poolCache.js';
 
 let graphInstance = null;
 
@@ -62,6 +65,34 @@ export function getSkillGraph() {
     graphInstance = buildSkillGraph();
   }
   return graphInstance;
+}
+
+/**
+ * Retrieves the skill taxonomy data from DB or comprehensiveSkills, cached via poolCache.
+ */
+export async function getCachedSkillTaxonomy() {
+  return poolCache.getSkillTaxonomy(async () => {
+    if (mongoose.connection?.readyState === 1) {
+      try {
+        const dbSkills = await Skill.find().lean();
+        if (dbSkills && dbSkills.length > 0) {
+          return dbSkills;
+        }
+      } catch (err) {
+        // fallback
+      }
+    }
+    return comprehensiveSkills;
+  });
+}
+
+/**
+ * Resets the in-memory graph instance and invalidates cache.
+ */
+export function invalidateSkillGraphCache() {
+  graphInstance = null;
+  poolCache.invalidateSkillGraph();
+  poolCache.invalidateSkillTaxonomy();
 }
 
 /**

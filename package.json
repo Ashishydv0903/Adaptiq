@@ -1,6 +1,7 @@
 {
   "name": "adaptiq-monorepo",
   "version": "1.0.0",
+  "type": "module",
   "description": "AdaptIQ - AI-Powered Adaptive Interview & Skill Assessment Platform with Skill Gap Analysis and Explainable Feedback",
   "private": true,
   "workspaces": [
@@ -15,10 +16,11 @@
     "client:dev": "npm --prefix client run dev",
     "client:build": "npm --prefix client run build",
     "client:test": "npm --prefix client test",
-    "lint": "node --check server/src/server.js && node --check server/src/app.js",
+    "lint": "eslint server/src client/src",
     "test": "npm --prefix server test",
     "seed": "npm --prefix server run seed",
     "seed:demo": "npm --prefix server run seed:demo",
+    "calibrate": "npm --prefix server run calibrate",
     "e2e": "npm --prefix client run test:e2e"
   },
   "keywords": [
@@ -32,6 +34,12 @@
   "author": "AdaptIQ Team",
   "license": "MIT",
   "devDependencies": {
-    "concurrently": "^10.0.7"
+    "@eslint/js": "^10.0.1",
+    "autocannon": "^9.0.0",
+    "concurrently": "^10.0.7",
+    "eslint": "^10.15.0",
+    "globals": "^17.14.0",
+    "lighthouse": "^13.6.0",
+    "sharp": "^0.35.6"
   }
 }

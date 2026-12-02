@@ -1,138 +1,135 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
-import { api, sessionAPI } from '../services/api';
+import { useProctor } from '../hooks/useProctor';
+import { useInterviewSession } from '../hooks/useInterviewSession';
 import { AbilityMeter } from '../components/interview/AbilityMeter';
 import { QuestionTimer } from '../components/interview/QuestionTimer';
 import RoundProgressBar from '../components/interview/RoundProgressBar';
-import FollowUpCard from '../components/interview/FollowUpCard';
-import StarFeedbackCard from '../components/interview/StarFeedbackCard';
-import ExplainableFeedbackModal from '../components/feedback/ExplainableFeedbackModal';
-import MonacoCodeEditor from '../components/interview/MonacoCodeEditor';
-import VoiceRecorder from '../components/interview/VoiceRecorder';
-import ConfidenceMeter from '../components/interview/ConfidenceMeter';
 import LiveProctoringMonitor from '../components/interview/LiveProctoringMonitor';
-import DictationAnswerBox from '../components/interview/DictationAnswerBox';
-import DualInputAnswerBox from '../components/interview/DualInputAnswerBox';
-import SpokenExplanationBox from '../components/interview/SpokenExplanationBox';
-import ComprehensiveFeedbackReport from '../components/interview/ComprehensiveFeedbackReport';
-import { useProctor } from '../hooks/useProctor';
-import { ProctorWarningBanner } from '../components/interview/ProctorWarningBanner';
-import ProctorDemoControls from '../components/interview/ProctorDemoControls';
 import InterviewHeader from '../components/interview/InterviewHeader';
 import InterviewExitModal from '../components/interview/InterviewExitModal';
 import InterviewPausedModal from '../components/interview/InterviewPausedModal';
+import { ProctorWarningBanner } from '../components/interview/ProctorWarningBanner';
+import InterviewQuestionCard from '../components/interview/InterviewQuestionCard';
+import { stopAllMediaStreams } from '../utils/mediaStreamRegistry';
+
+// Lazy-load secondary / conditional interview views
+const ProctorDemoControls = lazy(() => import('../components/interview/ProctorDemoControls'));
+const InterviewCompletedView = lazy(() => import('../components/interview/InterviewCompletedView'));
 import {
-  Send,
-  CheckCircle2,
   AlertTriangle,
   AlertOctagon,
-  Award,
-  ChevronRight,
-  Shield,
-  Zap,
+  CheckCircle2,
   Sparkles,
-  ArrowRight,
-  Home,
   Pause,
-  Play,
-  RotateCcw,
-  HelpCircle,
-  Clock,
-  Mic,
-  Code2,
-  MessageSquare,
-  Target,
-  CameraOff,
   LogOut,
-  XCircle,
-  ArrowLeft,
-  Lightbulb
+  RotateCcw,
+  Home,
+  Camera,
+  CameraOff,
+  Zap
 } from 'lucide-react';
-
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://127.0.0.1:5000';
 
 export const InterviewScreen = () => {
   const { sessionId } = useParams();
   const navigate = useNavigate();
 
-  const [session, setSession] = useState(null);
-  const [currentQuestion, setCurrentQuestion] = useState(null);
-  const [answer, setAnswer] = useState('');
-  const [codingLanguage, setCodingLanguage] = useState('javascript');
-  const [useVoiceMode, setUseVoiceMode] = useState(false);
-
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [evaluating, setEvaluating] = useState(false);
-  const [error, setError] = useState('');
-  const [lastFeedback, setLastFeedback] = useState(null);
-  const [integrityWarnings, setIntegrityWarnings] = useState(0);
-
-  // Pause / Resume & Server Timer State
-  const [isPaused, setIsPaused] = useState(false);
-  const [remainingTimerSeconds, setRemainingTimerSeconds] = useState(90);
-
-  // Follow-Up Engine State
-  const [activeFollowUp, setActiveFollowUp] = useState(null);
-  const [followUpsCompleted, setFollowUpsCompleted] = useState([]);
-
-  // Behavioral STAR state & Standalone Evaluator
-  const [starFeedback, setStarFeedback] = useState(null);
-  const [evaluatingStar, setEvaluatingStar] = useState(false);
-  const [unlockedHints, setUnlockedHints] = useState([]);
-  const [unlockingHint, setUnlockingHint] = useState(false);
-
-  // Explainable AI Modal State
-  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
-  const [activeEvaluation, setActiveEvaluation] = useState(null);
-
-  // Live IRT state
-  const [abilityData, setAbilityData] = useState({
-    theta: 0.0,
-    sem: 1.0,
-    percentile: 50.0,
-    isLive: false
-  });
-
-  // Dual-Input telemetry state
-  const [answerTelemetry, setAnswerTelemetry] = useState({
-    inputMode: 'type',
-    transcript: '',
-    audioUrl: '',
-    editedAfterTranscription: false,
-    speechMetrics: null
-  });
-  const [spokenExplanation, setSpokenExplanation] = useState(null);
-
-  // Comprehensive Points-Wise Feedback State
-  const [comprehensiveFeedback, setComprehensiveFeedback] = useState(null);
-  const [loadingFeedback, setLoadingFeedback] = useState(false);
-  const [cameraActive, setCameraActive] = useState(true);
-
-  // Exit Interview Confirmation Modal State
-  const [showExitModal, setShowExitModal] = useState(false);
-  const [isExiting, setIsExiting] = useState(false);
-
-  const socketRef = useRef(null);
-  const [activeSocket, setActiveSocket] = useState(null);
-  const [missingFaceSeconds, setMissingFaceSeconds] = useState(0);
-  const questionStartTimeRef = useRef(Date.now());
   const proctorVideoRef = useRef(null);
+  const liveProctorRef = useRef(null);
+  const proctorRef = useRef(null);
+  const [cameraActive, setCameraActive] = useState(true);
+  const [missingFaceSeconds, setMissingFaceSeconds] = useState(0);
 
   // Reference biometric embedding from pre-interview system check
-  const referenceEmbedding = React.useMemo(() => {
+  const referenceEmbedding = useMemo(() => {
     try {
       const raw = sessionStorage.getItem('adaptiq_proctor_ref_emb');
       return raw ? JSON.parse(raw) : null;
-    } catch (e) {
+    } catch {
       return null;
     }
   }, []);
 
-  const isProctoringActive = Boolean(session?.isProctored);
+  const hasEnrolledBiometrics = Boolean(
+    referenceEmbedding ||
+    (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('adaptiq_proctor_ref_emb'))
+  );
+
+  const isProctorLockedRef = useRef(false);
+
+  // Interview session hook encapsulating state, timers, submissions, and feedback
+  const sessionHook = useInterviewSession({
+    sessionId,
+    isProctorLocked: isProctorLockedRef.current,
+    proctorHooks: {
+      checkAnswerSpeed: (...args) => proctorRef.current?.checkAnswerSpeed?.(...args),
+      checkAITextRisk: (...args) => proctorRef.current?.checkAITextRisk?.(...args)
+    }
+  });
+
+  const {
+    session,
+    currentQuestion,
+    answer,
+    setAnswer,
+    codingLanguage,
+    setCodingLanguage,
+    useVoiceMode,
+    setUseVoiceMode,
+    loading,
+    submitting,
+    evaluating,
+    error,
+    setError,
+    integrityWarnings,
+    isPaused,
+    setIsPaused,
+    remainingTimerSeconds,
+    starFeedback,
+    evaluatingStar,
+    unlockedHints,
+    unlockingHint,
+    feedbackModalOpen,
+    setFeedbackModalOpen,
+    activeEvaluation,
+    abilityData,
+    setAnswerTelemetry,
+    comprehensiveFeedback,
+    loadingFeedback,
+    showExitModal,
+    setShowExitModal,
+    isExiting,
+    activeSocket,
+    fetchSession,
+    handlePauseSession,
+    handleResumeSession,
+    handleFinishAssessment,
+    handleConfirmExitInterview,
+    handleEvaluateStar,
+    handleUnlockHint,
+    handleSubmitAnswer,
+    handleViewCompletionFeedback,
+    handleTimeUp
+  } = sessionHook;
+
+  const isProctoringActive = Boolean(
+    session?.isProctored ||
+    hasEnrolledBiometrics ||
+    session?.proctoringEnrolment?.status === 'enrolled'
+  );
 
   // Web Worker continuous AI proctoring hook with browser, typing, audio & time-decayed scoring
+  const proctor = useProctor({
+    videoRef: proctorVideoRef,
+    sessionId,
+    referenceEmbedding,
+    isEnabled: isProctoringActive && !isPaused && session?.status !== 'completed',
+    hasCameraConsent: isProctoringActive && cameraActive,
+    isWriteMode: true,
+    socket: activeSocket
+  });
+  proctorRef.current = proctor;
+
   const {
     latestWarning,
     dismissWarning,
@@ -141,8 +138,6 @@ export const InterviewScreen = () => {
     trustScore,
     integrityStatus,
     sessionControlState,
-    checkAnswerSpeed,
-    checkAITextRisk,
     liveFaceInFrame,
     liveGaze,
     liveEyeFocus,
@@ -156,19 +151,27 @@ export const InterviewScreen = () => {
     trustDeductions,
     auditLog,
     isFaceMissingLong,
-    isModelsLoading,
     modelsError,
     isLowPerformanceMode,
+    isLowPowerMode,
+    toggleLowPowerMode,
+    isDetectionPaused,
+    cameraCheckStatus,
+    proctorDebugStats,
     retryModels,
     injectDemoEvent
-  } = useProctor({
-    videoRef: proctorVideoRef,
-    sessionId,
-    referenceEmbedding,
-    isEnabled: isProctoringActive && !isPaused && session?.status !== 'completed',
-    isWriteMode: currentQuestion?.roundType === 'coding' || (!useVoiceMode && currentQuestion?.roundType !== 'voice'),
-    socket: activeSocket
-  });
+  } = proctor;
+
+  // Real-time camera status & face absence evaluation
+  const isCameraOff = !cameraActive || !cameraAvailable;
+  const isFaceAbsent = !liveFaceInFrame || liveGaze === 'no_face' || facePresenceStatus === 'face_missing' || isFaceMissingLong;
+  const isProctorLocked = Boolean(
+    isProctoringActive &&
+    !isPaused &&
+    session?.status !== 'completed' &&
+    (isCameraOff || isFaceAbsent || missingFaceSeconds >= 1)
+  );
+  isProctorLockedRef.current = isProctorLocked;
 
   // Track continuous face absence / covered camera to enforce proctoring integrity lock
   useEffect(() => {
@@ -177,7 +180,7 @@ export const InterviewScreen = () => {
       return;
     }
     let interval = null;
-    const isMissing = !liveFaceInFrame || liveGaze === 'no_face' || !cameraActive || facePresenceStatus === 'face_missing';
+    const isMissing = !liveFaceInFrame || liveGaze === 'no_face' || !cameraActive || !cameraAvailable || facePresenceStatus === 'face_missing';
 
     if (isMissing && !isPaused && session?.status !== 'completed') {
       interval = setInterval(() => {
@@ -190,7 +193,7 @@ export const InterviewScreen = () => {
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [isProctoringActive, liveFaceInFrame, liveGaze, cameraActive, facePresenceStatus, isPaused, session?.status]);
+  }, [isProctoringActive, liveFaceInFrame, liveGaze, cameraActive, cameraAvailable, facePresenceStatus, isPaused, session?.status]);
 
   // Automatically update pause state if recruiter/onRed policy triggers pause
   useEffect(() => {
@@ -199,546 +202,53 @@ export const InterviewScreen = () => {
     } else if (sessionControlState?.status === 'in_progress' && isPaused) {
       setIsPaused(false);
     }
-  }, [sessionControlState?.status, isPaused]);
+  }, [sessionControlState?.status, isPaused, setIsPaused]);
 
-  // Automatically activate voice mode if question requires voice
+  // Guarantee that camera/mic streams are completely shut down when navigating away from the interview screen
   useEffect(() => {
-    if (currentQuestion) {
-      if (currentQuestion.roundType === 'voice') {
-        setUseVoiceMode(true);
-      } else {
-        setUseVoiceMode(false);
-      }
-    }
-  }, [currentQuestion]);
-
-  // Fetch points-wise feedback ONLY when assessment is officially completed
-  useEffect(() => {
-    if (session?.status === 'completed') {
-      const fetchComprehensiveFeedback = async () => {
-        setLoadingFeedback(true);
-        try {
-          const res = await api.get(`/sessions/${sessionId}/comprehensive-feedback`);
-          if (res.data?.data) {
-            setComprehensiveFeedback(res.data.data);
-          }
-        } catch (err) {
-          console.warn('Could not load comprehensive feedback report:', err.message);
-        } finally {
-          setLoadingFeedback(false);
-        }
-      };
-      fetchComprehensiveFeedback();
-    }
-  }, [session?.status, sessionId]);
-
-  // Fetch assessment session details
-  const fetchSession = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError('');
-      const res = await api.get(`/sessions/${sessionId}`);
-      const sessionData = res.data.data.session;
-      setSession(sessionData);
-
-      const initialTimer = res.data.data.timer?.remainingSeconds ?? sessionData.timer?.remainingSeconds ?? 90;
-      setRemainingTimerSeconds(initialTimer);
-
-      if (sessionData.status === 'paused') {
-        setIsPaused(true);
-      }
-
-      setAbilityData({
-        theta: sessionData.abilityTheta,
-        sem: sessionData.abilitySem,
-        percentile: sessionData.percentileScore,
-        isLive: true
-      });
-
-      if (res.data.data.currentQuestion) {
-        setCurrentQuestion(res.data.data.currentQuestion);
-        questionStartTimeRef.current = Date.now();
-      } else if (sessionData.isTargeted && sessionData.customQuestions && sessionData.customQuestions.length > 0) {
-        const targetIndex = sessionData.responses?.length || 0;
-        const targetQ = sessionData.customQuestions[targetIndex] || sessionData.customQuestions[0];
-        setCurrentQuestion(targetQ);
-        questionStartTimeRef.current = Date.now();
-      } else if (sessionData.status !== 'completed') {
-        const qRes = await api.post('/sessions/start', { track: sessionData.track });
-        setCurrentQuestion(qRes.data.data.currentQuestion);
-        if (qRes.data.data.session?.timer) {
-          setRemainingTimerSeconds(qRes.data.data.session.timer.remainingSeconds);
-        }
-        questionStartTimeRef.current = Date.now();
-      }
-    } catch (err) {
-      console.error('Fetch session error:', err);
-      setError(err.response?.data?.message || 'Failed to load assessment session. Please retry.');
-    } finally {
-      setLoading(false);
-    }
-  }, [sessionId]);
-
-  // Initial load
-  useEffect(() => {
-    fetchSession();
-  }, [fetchSession]);
-
-  // Socket.io connection & integrity listeners
-  useEffect(() => {
-    let socket;
-
-    // Socket.io connection
-    const token = localStorage.getItem('token');
-    socket = io(SOCKET_URL, {
-      transports: ['websocket', 'polling'],
-      auth: { token }
-    });
-    socketRef.current = socket;
-
-    socket.on('connect', () => {
-      socket.emit('join_session', sessionId);
-      setActiveSocket(socket);
-      setAbilityData((prev) => ({ ...prev, isLive: true }));
-    });
-
-    socket.on('session:ability_updated', (data) => {
-      setAbilityData({
-        theta: data.theta,
-        sem: data.sem,
-        percentile: data.percentileScore,
-        isLive: true
-      });
-    });
-
-    socket.on('session:completed', (data) => {
-      setSession((prev) => ({
-        ...prev,
-        status: 'completed',
-        abilityTheta: data.finalTheta,
-        abilitySem: data.finalSEM,
-        percentileScore: data.finalPercentile
-      }));
-    });
-
-    // Anti-Cheating Event Listeners
-    const handleBlur = () => {
-      if (isPaused) return;
-      setIntegrityWarnings((prev) => prev + 1);
-      socket.emit('client_integrity_event', {
-        sessionId,
-        eventType: 'tab_switch',
-        timestamp: new Date().toISOString()
-      });
-      api.post(`/sessions/${sessionId}/integrity-event`, { eventType: 'tab_switch' }).catch(() => {});
-    };
-
-    const handleFullscreenChange = () => {
-      if (!document.fullscreenElement && !isPaused) {
-        socket.emit('client_integrity_event', {
-          sessionId,
-          eventType: 'fullscreen_exit',
-          timestamp: new Date().toISOString()
-        });
-      }
-    };
-
-    const handlePaste = (e) => {
-      if (isPaused) return;
-      const pasted = e.clipboardData ? e.clipboardData.getData('text') : '';
-      if (pasted.length > 50) {
-        socket.emit('client_integrity_event', {
-          sessionId,
-          eventType: 'paste',
-          metadata: { charCount: pasted.length },
-          timestamp: new Date().toISOString()
-        });
-      }
-    };
-
-    window.addEventListener('blur', handleBlur);
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    window.addEventListener('paste', handlePaste);
-
     return () => {
-      window.removeEventListener('blur', handleBlur);
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
-      window.removeEventListener('paste', handlePaste);
-      socket.disconnect();
+      if (liveProctorRef.current) {
+        try {
+          liveProctorRef.current.stopCamera();
+        } catch (e) {}
+      }
+      if (proctorVideoRef.current && proctorVideoRef.current.srcObject) {
+        try {
+          const stream = proctorVideoRef.current.srcObject;
+          if (stream.getTracks) {
+            stream.getTracks().forEach((track) => {
+              try { track.stop(); } catch (e) {}
+            });
+          }
+        } catch (e) {}
+        proctorVideoRef.current.srcObject = null;
+      }
+      stopAllMediaStreams();
     };
-  }, [sessionId]);
+  }, []);
 
-  // Pause session
-  const handlePauseSession = async () => {
-    try {
-      const res = await api.post(`/sessions/${sessionId}/pause`);
-      setIsPaused(true);
-      if (res.data.data?.remainingSeconds !== undefined) {
-        setRemainingTimerSeconds(res.data.data.remainingSeconds);
+  // Stop camera immediately as soon as interview is completed or terminated
+  useEffect(() => {
+    if (session?.status === 'completed' || session?.status === 'terminated' || sessionControlState?.status === 'terminated') {
+      if (liveProctorRef.current) {
+        try {
+          liveProctorRef.current.stopCamera();
+        } catch (e) {}
       }
-    } catch (err) {
-      alert(err.response?.data?.message || 'Failed to pause assessment');
-    }
-  };
-
-  // Resume session
-  const handleResumeSession = async () => {
-    try {
-      const res = await api.post(`/sessions/${sessionId}/resume`);
-      const { session: resumedSession, currentQuestion: resumedQ } = res.data.data;
-      setSession(resumedSession);
-      if (resumedQ) setCurrentQuestion(resumedQ);
-      setRemainingTimerSeconds(resumedSession.timer?.remainingSeconds || 90);
-      setIsPaused(false);
-      questionStartTimeRef.current = Date.now();
-    } catch (err) {
-      alert(err.response?.data?.message || 'Failed to resume assessment');
-    }
-  };
-
-  // Finish & Conclude Assessment Early
-  const handleFinishAssessment = async () => {
-    if (window.confirm('Are you ready to conclude your assessment and calculate your final certified score and explainable feedback?')) {
-      setSubmitting(true);
-      try {
-        const res = await api.post(`/sessions/${sessionId}/finish`);
-        const updated = res.data?.data?.session;
-        setSession((prev) => ({
-          ...prev,
-          status: 'completed',
-          abilityTheta: updated?.abilityTheta ?? abilityData.theta,
-          percentileScore: updated?.percentileScore ?? abilityData.percentile
-        }));
-        setCurrentQuestion(null);
-      } catch (err) {
-        alert(err.response?.data?.message || 'Failed to conclude assessment');
-      } finally {
-        setSubmitting(false);
+      if (proctorVideoRef.current && proctorVideoRef.current.srcObject) {
+        try {
+          const stream = proctorVideoRef.current.srcObject;
+          if (stream.getTracks) {
+            stream.getTracks().forEach((track) => {
+              try { track.stop(); } catch (e) {}
+            });
+          }
+        } catch (e) {}
+        proctorVideoRef.current.srcObject = null;
       }
+      stopAllMediaStreams();
     }
-  };
-
-  // Graceful Exit Interview handler: Saves responses, generates partial scorecard, records audit log
-  const handleConfirmExitInterview = async () => {
-    setIsExiting(true);
-    try {
-      const payload = {
-        currentAnswer: answer ? {
-          questionId: currentQuestion?._id || currentQuestion?.id,
-          answer: answer,
-          roundType: currentQuestion?.roundType
-        } : null,
-        integrityMetrics: {
-          facePresencePct,
-          focusRetentionPct,
-          tabSwitchCount,
-          cameraAvailable,
-          micAvailable,
-          trustScore: trustScore !== undefined ? trustScore : integrityScore,
-          trustDeductions
-        },
-        auditLog
-      };
-
-      const res = await sessionAPI.exitSession(sessionId, payload);
-      setShowExitModal(false);
-
-      if (res.data?.data?.session) {
-        setSession(res.data.data.session);
-      } else {
-        setSession((prev) => ({ ...prev, status: 'completed' }));
-      }
-      setCurrentQuestion(null);
-    } catch (err) {
-      console.error('Failed to exit session gracefully:', err);
-      setSession((prev) => ({ ...prev, status: 'completed' }));
-      setCurrentQuestion(null);
-      setShowExitModal(false);
-    } finally {
-      setIsExiting(false);
-    }
-  };
-
-  // Trigger LLM Follow-Up question
-  const handleTriggerFollowUp = async () => {
-    if (!answer.trim()) {
-      alert('Please provide your initial answer before requesting an AI follow-up probe.');
-      return;
-    }
-
-    setEvaluating(true);
-    try {
-      const res = await api.post(`/sessions/${sessionId}/follow-up`, {
-        questionId: currentQuestion._id || currentQuestion.id,
-        candidateAnswer: answer
-      });
-
-      if (res.data.data?.shouldFollowUp) {
-        setActiveFollowUp(res.data.data);
-      } else {
-        alert(res.data.data?.reason || 'No additional follow-ups required.');
-      }
-    } catch (err) {
-      console.error('Follow-up generation error:', err);
-    } finally {
-      setEvaluating(false);
-    }
-  };
-
-  // Submit Answer to Follow-Up
-  const handleSubmitFollowUp = async (followUpAnswer) => {
-    setSubmitting(true);
-    try {
-      await api.post(`/sessions/${sessionId}/answer-follow-up`, {
-        questionId: currentQuestion._id || currentQuestion.id,
-        followUpIndex: (activeFollowUp?.followUpIndex || 1) - 1,
-        answer: followUpAnswer
-      });
-
-      setFollowUpsCompleted((prev) => [
-        ...prev,
-        { ...activeFollowUp, candidateAnswer: followUpAnswer }
-      ]);
-      setActiveFollowUp(null);
-    } catch (err) {
-      alert('Failed to save follow-up answer');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleSkipFollowUp = () => {
-    setActiveFollowUp(null);
-  };
-
-  // Standalone STAR Evaluator (/sessions/:id/evaluate-star)
-  const handleEvaluateStar = async () => {
-    if (!answer.trim()) {
-      alert('Please enter or dictate your response before checking STAR storytelling structure.');
-      return;
-    }
-    try {
-      setEvaluatingStar(true);
-      const res = await api.post(`/sessions/${sessionId}/evaluate-star`, {
-        questionId: currentQuestion._id || currentQuestion.id,
-        candidateAnswer: answer
-      });
-      if (res.data?.data?.evaluation) {
-        setStarFeedback(res.data.data.evaluation);
-      }
-    } catch (err) {
-      console.error('STAR evaluation error:', err);
-      alert(err.response?.data?.message || 'Could not evaluate STAR structure.');
-    } finally {
-      setEvaluatingStar(false);
-    }
-  };
-
-  // Unlock Question Hints (/sessions/:id/unlock-hint)
-  const handleUnlockHint = async (level = 1) => {
-    try {
-      setUnlockingHint(true);
-      const res = await api.post(`/sessions/${sessionId}/unlock-hint`, {
-        questionId: currentQuestion._id || currentQuestion.id,
-        hintLevel: level
-      });
-      if (res.data?.data) {
-        const hintObj = res.data.data.unlockedHint || { level, hintText: `Hint level ${level} unlocked.` };
-        setUnlockedHints((prev) => {
-          if (prev.some((h) => h.level === hintObj.level)) return prev;
-          return [...prev, hintObj];
-        });
-      }
-    } catch (err) {
-      console.warn('Hint unlock warning:', err.message);
-    } finally {
-      setUnlockingHint(false);
-    }
-  };
-
-  // Submit Answer to Main Question
-  const handleSubmitAnswer = async (overrideAnswer, overrideLang, options = {}) => {
-    const finalAnswer = overrideAnswer !== undefined ? overrideAnswer : answer;
-    const finalLang = overrideLang || codingLanguage || 'javascript';
-    const continueWithoutRunning = Boolean(options.continueWithoutRunning);
-
-    if (!finalAnswer.trim() && currentQuestion?.roundType !== 'mcq') {
-      alert('Please provide an answer before submitting.');
-      return;
-    }
-
-    setSubmitting(true);
-    setError('');
-
-    const durationSeconds = Math.round((Date.now() - questionStartTimeRef.current) / 1000);
-
-    // Typing-pattern anomaly detection: check answer arrival velocity
-    checkAnswerSpeed({ text: finalAnswer, durationSeconds });
-
-    // AI-generated text risk indicator check (burstiness heuristic + LLM adapter)
-    checkAITextRisk(finalAnswer, currentQuestion?.prompt || currentQuestion?.title);
-
-    try {
-      const res = await api.post(`/sessions/${sessionId}/answer`, {
-        questionId: currentQuestion._id || currentQuestion.id,
-        answer: finalAnswer,
-        language: finalLang,
-        durationSeconds,
-        inputMode: answerTelemetry?.inputMode || 'type',
-        transcript: answerTelemetry?.transcript || '',
-        audioUrl: answerTelemetry?.audioUrl || '',
-        editedAfterTranscription: Boolean(answerTelemetry?.editedAfterTranscription),
-        speechMetrics: answerTelemetry?.speechMetrics || null,
-        spokenExplanation: spokenExplanation || null,
-        continueWithoutRunning
-      });
-
-      const { data } = res.data;
-
-      setLastFeedback({
-        wasCorrect: data.feedback?.wasCorrect,
-        score: data.feedback?.score,
-        newTheta: data.theta
-      });
-
-      if (data.feedback?.starEvaluation) {
-        setStarFeedback(data.feedback.starEvaluation);
-      } else {
-        setStarFeedback(null);
-      }
-
-      if (data.rounds) {
-        setSession((prev) => ({
-          ...prev,
-          rounds: data.rounds,
-          currentRound: data.currentRound,
-          currentRoundIndex: data.currentRoundIndex
-        }));
-      }
-
-      if (session?.isPractice && data.feedback) {
-        setActiveEvaluation(data.feedback);
-        setFeedbackModalOpen(true);
-      }
-
-      setUnlockedHints([]);
-
-      if (data.isCompleted) {
-        setSession((prev) => ({ ...prev, status: 'completed' }));
-        setCurrentQuestion(null);
-      } else {
-        setCurrentQuestion(data.nextQuestion);
-        setAnswer('');
-        setActiveFollowUp(null);
-        setFollowUpsCompleted([]);
-        setRemainingTimerSeconds(data.timer?.remainingSeconds || 90);
-        questionStartTimeRef.current = Date.now();
-      }
-    } catch (err) {
-      const isUnavailable =
-        err.response?.status === 503 ||
-        err.response?.data?.code === 'EXECUTION_UNAVAILABLE' ||
-        (err.response?.data?.message || '').includes('unavailable');
-
-      if (isUnavailable) {
-        setError('Code execution is unavailable right now. Retry, or continue without running.');
-      } else {
-        setError(err.response?.data?.message || 'Failed to submit answer');
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  // Handle Voice Mode Answer Submission
-  const handleVoiceSubmitted = (data) => {
-    setLastFeedback({
-      wasCorrect: data.feedback?.wasCorrect,
-      score: data.feedback?.score,
-      newTheta: data.theta
-    });
-
-    if (data.rounds) {
-      setSession((prev) => ({
-        ...prev,
-        rounds: data.rounds,
-        currentRound: data.currentRound,
-        currentRoundIndex: data.currentRoundIndex
-      }));
-    }
-
-    if (data.isCompleted) {
-      setSession((prev) => ({ ...prev, status: 'completed' }));
-      setCurrentQuestion(null);
-    } else {
-      setCurrentQuestion(data.nextQuestion);
-      setAnswer('');
-      setActiveFollowUp(null);
-      setFollowUpsCompleted([]);
-      setRemainingTimerSeconds(data.timer?.remainingSeconds || 90);
-      questionStartTimeRef.current = Date.now();
-    }
-  };
-
-  const handleAnalyzeWithAI = async () => {
-    if (!answer.trim()) {
-      alert('Please provide your response before analyzing.');
-      return;
-    }
-
-    setEvaluating(true);
-    setError('');
-
-    const durationSeconds = Math.round((Date.now() - questionStartTimeRef.current) / 1000);
-
-    // Typing-pattern anomaly detection: check answer arrival velocity
-    checkAnswerSpeed({ text: finalAnswer, durationSeconds });
-
-    // AI-generated text risk indicator check (burstiness heuristic + LLM adapter)
-    checkAITextRisk(finalAnswer, currentQuestion?.prompt || currentQuestion?.title);
-
-    try {
-      const res = await api.post(`/sessions/${sessionId}/evaluate-response`, {
-        questionId: currentQuestion._id || currentQuestion.id,
-        answer,
-        telemetry: { durationSeconds, tabSwitches: integrityWarnings }
-      });
-
-      const evalData = res.data.data.evaluation || res.data.data.pipeline;
-      setActiveEvaluation(evalData);
-      setFeedbackModalOpen(true);
-    } catch (err) {
-      setError(err.response?.data?.message || 'Failed to analyze response with AI');
-    } finally {
-      setEvaluating(false);
-    }
-  };
-
-  const handleViewCompletionFeedback = async () => {
-    setEvaluating(true);
-    try {
-      const res = await api.get(`/sessions/${sessionId}/evaluations`);
-      const evals = res.data.data.evaluations;
-      if (evals && evals.length > 0) {
-        setActiveEvaluation(evals[0]);
-        setFeedbackModalOpen(true);
-      } else {
-        const feedbackRes = await api.get(`/sessions/${sessionId}/feedback/default`);
-        setActiveEvaluation(feedbackRes.data.data.evaluation);
-        setFeedbackModalOpen(true);
-      }
-    } catch (err) {
-      alert('Failed to load feedback report');
-    } finally {
-      setEvaluating(false);
-    }
-  };
-
-  const handleTimeUp = () => {
-    if (!isPaused && !submitting) {
-      handleSubmitAnswer();
-    }
-  };
+  }, [session?.status, sessionControlState?.status]);
 
   if (loading) {
     return (
@@ -804,94 +314,21 @@ export const InterviewScreen = () => {
 
   // Session Completed Screen (Points-Wise Feedback & Topics to Focus On)
   if (session?.status === 'completed') {
-    if (loadingFeedback) {
-      return (
-        <div className="min-h-[70vh] flex flex-col items-center justify-center text-slate-300 bg-[#0B192C] px-4 text-center">
-          <div className="w-12 h-12 border-4 border-[#52D68A] border-t-transparent rounded-full animate-spin mb-4" />
-          <h2 className="text-xl font-bold text-white tracking-tight">
-            Analyzing Your Monitored Interview...
-          </h2>
-          <p className="text-xs text-slate-300 max-w-md mt-1.5 leading-relaxed">
-            Generating your plain-English strengths, improvement areas, and priority topics to focus on.
-          </p>
-        </div>
-      );
-    }
-
-    if (comprehensiveFeedback) {
-      return (
-        <ComprehensiveFeedbackReport
-          feedbackData={comprehensiveFeedback}
-          sessionId={sessionId}
-          onRetake={() => navigate('/candidate/dashboard')}
-        />
-      );
-    }
-
-    const scoreOutOf100 = Math.round(Math.max(10, Math.min(100, ((abilityData.theta + 3) / 6) * 100)));
     return (
-      <div className="max-w-3xl mx-auto px-4 py-12 text-center space-y-6 bg-[#0B192C] text-white">
-        <div className="inline-flex p-4 rounded-3xl bg-[#52D68A]/15 border border-[#52D68A]/30 text-[#52D68A] mb-2">
-          <Award className="w-12 h-12" />
-        </div>
-
-        <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-          Great Job! Interview Completed 🎉
-        </h1>
-        <p className="text-slate-300 text-xs sm:text-sm max-w-xl mx-auto">
-          You finished the assessment rounds. Here is your verified skill rating and personalized feedback.
-        </p>
-
-        {/* Final Ability Score Card */}
-        <div className="bg-[#0F2238] border border-[#1B3A60] rounded-3xl p-6 shadow-2xl max-w-lg mx-auto space-y-4">
-          <div className="text-xs uppercase font-semibold text-slate-300 tracking-wider">
-            Your Final Score
-          </div>
-          <div className="text-5xl font-mono font-bold text-[#52D68A]">
-            {scoreOutOf100} <span className="text-lg text-slate-400 font-sans font-normal">/ 100</span>
-          </div>
-          <div className="text-sm text-slate-200">
-            Class Standing: <span className="font-bold text-amber-300">Top {Math.max(1, Math.round(100 - abilityData.percentile))}%</span>
-          </div>
-
-          <div className="pt-2 flex flex-wrap justify-center gap-3">
-            <button
-              onClick={handleViewCompletionFeedback}
-              disabled={evaluating}
-              className="px-5 py-2.5 bg-[#0B192C] hover:bg-[#132A46] text-white text-xs font-semibold rounded-xl border border-[#1B3A60] shadow-md flex items-center gap-2 transition-all"
-            >
-              {evaluating ? (
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4 text-amber-300" /> View Answer Feedback & Tips
-                </>
-              )}
-            </button>
-
-            <button
-              onClick={() => navigate('/skills/gap-analysis')}
-              className="px-5 py-2.5 bg-[#52D68A] hover:bg-[#45C07A] text-[#0B192C] text-xs font-bold rounded-xl shadow-lg shadow-[#52D68A]/20 flex items-center gap-2 transition-all"
-            >
-              <Zap className="w-4 h-4 text-[#0B192C]" /> View My Skill Gaps & Study Plan
-            </button>
-
-            <button
-              onClick={() => navigate('/candidate/dashboard')}
-              className="px-5 py-2.5 bg-[#0B192C] hover:bg-[#132A46] text-slate-200 text-xs font-semibold rounded-xl border border-[#1B3A60] flex items-center gap-2 transition-all"
-            >
-              <Home className="w-4 h-4" /> Return to Dashboard
-            </button>
-          </div>
-        </div>
-
-        <ExplainableFeedbackModal
-          isOpen={feedbackModalOpen}
-          onClose={() => setFeedbackModalOpen(false)}
-          evaluation={activeEvaluation}
-          question={{ title: 'Assessment Responses Feedback' }}
+      <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading completion scorecard...</div>}>
+        <InterviewCompletedView
+          loadingFeedback={loadingFeedback}
+          comprehensiveFeedback={comprehensiveFeedback}
+          sessionId={sessionId}
+          abilityData={abilityData}
+          handleViewCompletionFeedback={handleViewCompletionFeedback}
+          evaluating={evaluating}
+          navigate={navigate}
+          feedbackModalOpen={feedbackModalOpen}
+          setFeedbackModalOpen={setFeedbackModalOpen}
+          activeEvaluation={activeEvaluation}
         />
-      </div>
+      </Suspense>
     );
   }
 
@@ -1011,7 +448,7 @@ export const InterviewScreen = () => {
       <RoundProgressBar
         rounds={session?.rounds || []}
         currentRoundIndex={session?.currentRoundIndex || 0}
-        currentRoundType={session?.currentRound || currentQuestion.roundType}
+        currentRoundType={session?.currentRound || currentQuestion?.roundType}
       />
 
       {/* Top HUD: Proctoring Camera Feed & Ability Meter & Controls */}
@@ -1020,6 +457,7 @@ export const InterviewScreen = () => {
         <div className="lg:col-span-4 order-2 lg:order-1">
           {isProctoringActive ? (
             <LiveProctoringMonitor
+              ref={liveProctorRef}
               sessionId={sessionId}
               videoRef={proctorVideoRef}
               integrityWarnings={integrityWarnings}
@@ -1038,6 +476,11 @@ export const InterviewScreen = () => {
               cameraAvailable={cameraAvailable}
               micAvailable={micAvailable}
               trustDeductions={trustDeductions}
+              isLowPowerMode={isLowPowerMode}
+              onToggleLowPowerMode={toggleLowPowerMode}
+              isDetectionPaused={isDetectionPaused}
+              cameraCheckStatus={cameraCheckStatus}
+              proctorDebugStats={proctorDebugStats}
             />
           ) : (
             <div className="bg-[#0F2238] border border-[#1B3A60] rounded-2xl p-4 text-center space-y-2.5 shadow-lg">
@@ -1082,7 +525,7 @@ export const InterviewScreen = () => {
               </div>
               <div className="flex justify-between items-center text-slate-300">
                 <span>Round Format</span>
-                <span className="font-semibold text-amber-300 uppercase">{currentQuestion.roundType}</span>
+                <span className="font-semibold text-amber-300 uppercase">{currentQuestion?.roundType}</span>
               </div>
 
               <div className="pt-1 flex gap-2">
@@ -1120,208 +563,34 @@ export const InterviewScreen = () => {
         </div>
       </div>
 
-      {/* Active Question Card */}
-      <div className="bg-[#0F2238] border border-[#1B3A60] rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
-        <div className="space-y-2">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#52D68A]/10 text-[#52D68A] border border-[#52D68A]/20">
-                <Zap className="w-3.5 h-3.5" /> Question #{session?.responses?.length ? session.responses.length + 1 : (session?.currentQuestionIndex || 0) + 1} of ~8
-              </div>
-              <span className="text-[11px] text-slate-400">
-                Round {(session?.currentRoundIndex || 0) + 1} of {session?.rounds?.length || 6}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-3">
-              {currentQuestion.roundType !== 'mcq' && currentQuestion.roundType !== 'coding' && (
-                <button
-                  type="button"
-                  onClick={() => setUseVoiceMode(!useVoiceMode)}
-                  className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/20 flex items-center gap-1.5 transition"
-                >
-                  <Mic className="w-3 h-3 text-indigo-400" />
-                  {useVoiceMode ? 'Switch to Text Input' : 'Enable Voice Mode'}
-                </button>
-              )}
-
-              <span className="text-xs text-slate-400 capitalize font-medium">
-                Difficulty: <strong className="text-indigo-300">{currentQuestion.difficultyLevel}</strong>
-              </span>
-            </div>
-          </div>
-
-          <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">{currentQuestion.title}</h2>
-          <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-line">{currentQuestion.prompt}</p>
-
-          {/* Targeted Reason Badge */}
-          {currentQuestion?.targetReason && (
-            <div className="p-3 rounded-xl bg-[#52D68A]/10 border border-[#52D68A]/30 text-xs text-slate-200 flex items-start gap-2">
-              <Target className="w-4 h-4 text-[#52D68A] flex-shrink-0 mt-0.5" />
-              <span>
-                <strong className="text-[#52D68A]">Why this question was selected:</strong> {currentQuestion.targetReason}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Answering Interfaces (Coding vs MCQ vs Dual-Input) */}
-        {currentQuestion.roundType === 'coding' ? (
-          <div className="space-y-4">
-            <MonacoCodeEditor
-              question={currentQuestion}
-              sessionId={sessionId}
-              code={answer}
-              onChange={setAnswer}
-              onSubmitSolution={(finalCode, lang, testResults, codeReview, options) => {
-                setAnswer(finalCode);
-                setCodingLanguage(lang);
-                handleSubmitAnswer(finalCode, lang, options);
-              }}
-              submitting={submitting}
-            />
-          </div>
-        ) : currentQuestion.roundType === 'mcq' && currentQuestion.options ? (
-          <div className="space-y-3 pt-2">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Select the best answer:
-            </div>
-            <div className="grid grid-cols-1 gap-2.5">
-              {currentQuestion.options.map((opt, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => setAnswer(opt.text)}
-                  className={`p-4 rounded-2xl border text-left text-sm transition-all flex items-start gap-3 ${
-                    answer === opt.text
-                      ? 'bg-indigo-600/15 border-indigo-500 text-indigo-200 ring-1 ring-indigo-500 shadow-md'
-                      : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-900'
-                  }`}
-                >
-                  <span
-                    className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 mt-0.5 ${
-                      answer === opt.text ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-400'
-                    }`}
-                  >
-                    {String.fromCharCode(65 + idx)}
-                  </span>
-                  <span>{opt.text}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <DualInputAnswerBox
-            value={answer}
-            onChange={setAnswer}
-            onTelemetryChange={setAnswerTelemetry}
-            sessionId={sessionId}
-            questionId={currentQuestion._id || currentQuestion.id}
-            disabled={submitting}
-            placeholder={
-              currentQuestion.roundType === 'behavioral'
-                ? 'Type or speak your STAR story (Situation, Task, Action, Result)...'
-                : 'Type your technical solution or speak to dictate your thoughts naturally...'
-            }
-          />
-        )}
-
-        {/* Behavioral STAR Structured Evaluation Display */}
-        {starFeedback && (
-          <div className="pt-2 animate-in fade-in">
-            <StarFeedbackCard starEvaluation={starFeedback} />
-          </div>
-        )}
-
-        {/* Practice Mode Hint Ladder (/sessions/:id/unlock-hint) */}
-        {(session?.isPractice || currentQuestion?.hints?.length > 0) && (
-          <div className="p-3.5 bg-[#0B192C] border border-[#1B3A60] rounded-2xl space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                <Lightbulb className="w-3.5 h-3.5 text-amber-400" />
-                Practice Hint Ladder
-              </span>
-              <button
-                type="button"
-                onClick={() => handleUnlockHint(unlockedHints.length + 1)}
-                disabled={unlockingHint || unlockedHints.length >= 3}
-                className="px-3 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30 text-xs font-semibold transition disabled:opacity-40"
-              >
-                {unlockingHint ? 'Unlocking...' : unlockedHints.length >= 3 ? 'All Hints Revealed' : `Reveal Hint ${unlockedHints.length + 1}`}
-              </button>
-            </div>
-
-            {unlockedHints.length > 0 ? (
-              <div className="space-y-1.5 pt-1">
-                {unlockedHints.map((h, idx) => (
-                  <div key={idx} className="p-2.5 rounded-xl bg-amber-950/20 border border-amber-500/20 text-xs text-amber-200">
-                    <span className="font-bold text-amber-400">Level {h.level || idx + 1}: </span>
-                    {h.hintText}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[11px] text-slate-400">
-                Stuck? In practice mode you can reveal progressive hints with zero hiring penalties.
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* Error message */}
-        {error && <div className="text-xs text-rose-400 font-medium">{error}</div>}
-
-        {/* Action Controls for Non-Coding & Non-Voice modes */}
-        {currentQuestion.roundType !== 'coding' && !(useVoiceMode || currentQuestion.roundType === 'voice') && (
-          <div className="flex flex-col sm:flex-row items-center justify-between pt-4 border-t border-[#1B3A60] gap-3">
-            <div className="text-xs text-slate-400 flex items-center gap-1.5 self-start sm:self-auto">
-              <Shield className="w-3.5 h-3.5 text-[#52D68A]" /> Focus monitoring active
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
-              {/* Standalone STAR Evaluator Button for Behavioral Rounds */}
-              {(currentQuestion.roundType === 'behavioral' || currentQuestion.topic?.toLowerCase().includes('behavioral')) && (
-                <button
-                  type="button"
-                  onClick={handleEvaluateStar}
-                  disabled={evaluatingStar || !answer.trim()}
-                  className="px-4 py-2.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 text-sm font-semibold rounded-xl transition flex items-center gap-2 disabled:opacity-50"
-                >
-                  {evaluatingStar ? (
-                    <div className="w-4 h-4 border-2 border-indigo-300 border-t-transparent rounded-full animate-spin" />
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4 text-indigo-400" />
-                      Check STAR Structure
-                    </>
-                  )}
-                </button>
-              )}
-
-              {/* Submit & Next Question */}
-              <button
-                type="button"
-                onClick={() => handleSubmitAnswer()}
-                disabled={submitting || (!answer && currentQuestion.roundType === 'mcq')}
-                className="px-6 py-2.5 bg-[#52D68A] hover:bg-[#45C07A] text-[#0B192C] text-sm font-bold rounded-xl shadow-lg shadow-[#52D68A]/20 transition flex items-center gap-2 disabled:opacity-50"
-              >
-                {submitting ? (
-                  <div className="w-4 h-4 border-2 border-[#0B192C] border-t-transparent rounded-full animate-spin"></div>
-                ) : (
-                  <>
-                    Submit & Next <ChevronRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+      {/* Active Question Card Component */}
+      <InterviewQuestionCard
+        currentQuestion={currentQuestion}
+        session={session}
+        answer={answer}
+        setAnswer={setAnswer}
+        codingLanguage={codingLanguage}
+        setCodingLanguage={setCodingLanguage}
+        useVoiceMode={useVoiceMode}
+        setUseVoiceMode={setUseVoiceMode}
+        submitting={submitting}
+        isProctorLocked={isProctorLocked}
+        sessionId={sessionId}
+        setAnswerTelemetry={setAnswerTelemetry}
+        handleSubmitAnswer={handleSubmitAnswer}
+        starFeedback={starFeedback}
+        evaluatingStar={evaluatingStar}
+        handleEvaluateStar={handleEvaluateStar}
+        unlockedHints={unlockedHints}
+        unlockingHint={unlockingHint}
+        handleUnlockHint={handleUnlockHint}
+        error={error}
+      />
 
       {/* Closed Camera / Face Missing Blocking Proctoring Overlay */}
-      {isProctoringActive && (missingFaceSeconds >= 3 || isFaceMissingLong) && !isPaused && session?.status !== 'completed' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#071322]/90 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-[#0F2238] border-2 border-rose-500 rounded-3xl p-8 max-w-lg w-full text-center space-y-5 shadow-2xl animate-pulse">
+      {isProctorLocked && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#071322]/95 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="bg-[#0F2238] border-2 border-rose-500 rounded-3xl p-8 max-w-lg w-full text-center space-y-5 shadow-2xl">
             <div className="w-16 h-16 rounded-full bg-rose-500/20 border border-rose-500/40 flex items-center justify-center mx-auto text-rose-400">
               <CameraOff className="w-8 h-8" />
             </div>
@@ -1331,20 +600,34 @@ export const InterviewScreen = () => {
                 PROCTORING INTEGRITY LOCK
               </span>
               <h3 className="text-xl font-bold text-white tracking-tight pt-2">
-                Camera Covered or Candidate Not Detected
+                {isCameraOff ? 'Webcam Stream Disconnected or Blocked' : 'Candidate Not Detected in Camera Frame'}
               </h3>
               <p className="text-xs text-rose-200 leading-relaxed">
-                No face is detected in your webcam stream ({missingFaceSeconds || 3}s elapsed).
-                In accordance with proctoring integrity policies, you must remain clearly visible in front of your camera at all times during the assessment.
+                {isCameraOff
+                  ? 'Your webcam is currently turned off, disconnected, or permission has been revoked. Continuous camera monitoring is strictly mandatory for the entire duration of the assessment.'
+                  : `No face is detected in your webcam stream (${missingFaceSeconds || 1}s elapsed). In accordance with proctoring integrity policies, you must remain centered and clearly visible in front of your camera at all times.`}
               </p>
             </div>
 
             <div className="p-3 bg-[#0B192C] rounded-2xl border border-rose-500/30 text-xs text-slate-300">
-              Exam answering and submissions are paused. Return to the center of the camera frame to resume the assessment.
+              Exam answering, code editing, and submissions are strictly locked. Restore continuous camera monitoring to resume.
+            </div>
+
+            <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  liveProctorRef.current?.startCamera();
+                  setCameraActive(true);
+                }}
+                className="w-full sm:w-auto px-5 py-2.5 bg-[#52D68A] hover:bg-[#45C07A] text-[#0B192C] text-xs font-bold rounded-xl shadow-lg transition flex items-center justify-center gap-2"
+              >
+                <Camera className="w-4 h-4" /> Turn On / Reconnect Camera
+              </button>
             </div>
 
             <div className="text-[11px] text-amber-300 font-mono">
-              Integrity Status: {integrityStatus} • Focus: 0%
+              Integrity Status: {integrityStatus} • Focus: 0% • Continuous AI Monitoring
             </div>
           </div>
         </div>
@@ -1355,7 +638,18 @@ export const InterviewScreen = () => {
         isOpen={showExitModal}
         isExiting={isExiting}
         onClose={() => setShowExitModal(false)}
-        onConfirmExit={handleConfirmExitInterview}
+        onConfirmExit={() =>
+          handleConfirmExitInterview({
+            facePresencePct,
+            focusRetentionPct,
+            tabSwitchCount,
+            cameraAvailable,
+            micAvailable,
+            trustScore: trustScore !== undefined ? trustScore : integrityScore,
+            trustDeductions,
+            auditLog
+          })
+        }
       />
 
       {/* Paused Overlay Modal */}
@@ -1399,7 +693,9 @@ export const InterviewScreen = () => {
       )}
 
       {/* Viva Demo Controls (visible only when VITE_DEMO_MODE === 'true') */}
-      <ProctorDemoControls onInjectEvent={injectDemoEvent} />
+      <Suspense fallback={null}>
+        <ProctorDemoControls onInjectEvent={injectDemoEvent} />
+      </Suspense>
     </div>
   );
 };

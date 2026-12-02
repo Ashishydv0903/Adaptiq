@@ -25,7 +25,7 @@ export const frontendQuestions = [
     roundType: 'mcq',
     difficultyLevel: 'easy',
     irtParams: { a: 1.2, b: -1.2, c: 0.25 },
-    skillSlug: 'web-performance',
+    skillSlug: 'css-flexbox-grid',
     options: [
       { text: '#header .nav-item:hover', isCorrect: true, explanation: 'Has 1 ID, 1 class, and 1 pseudo-class (1, 2, 0).' },
       { text: '.nav-item.active.primary span', isCorrect: false, explanation: 'Has 3 classes and 1 element (0, 3, 1).' },
@@ -79,7 +79,7 @@ export const frontendQuestions = [
     roundType: 'mcq',
     difficultyLevel: 'medium',
     irtParams: { a: 1.3, b: 0.2, c: 0.25 },
-    skillSlug: 'web-performance',
+    skillSlug: 'web-performance-vitals',
     options: [
       { text: 'Layout (or Reflow)', isCorrect: true, explanation: 'Layout calculates geometry (width, height, coordinates) of render tree nodes.' },
       { text: 'DOM Construction', isCorrect: false, explanation: 'DOM construction turns HTML tokens into node trees.' },
@@ -115,7 +115,7 @@ export const frontendQuestions = [
     roundType: 'mcq',
     difficultyLevel: 'medium',
     irtParams: { a: 1.5, b: 0.3, c: 0.25 },
-    skillSlug: 'web-performance',
+    skillSlug: 'sqli-xss-prevention',
     options: [
       { text: 'Content-Security-Policy (CSP)', isCorrect: true, explanation: 'CSP restricts where scripts and assets can load from and disables unsafe-inline scripts.' },
       { text: 'Access-Control-Allow-Origin', isCorrect: false, explanation: 'CORS controls cross-origin AJAX requests, not client-side script execution.' },
@@ -194,7 +194,7 @@ export const frontendQuestions = [
     roundType: 'coding',
     difficultyLevel: 'hard',
     irtParams: { a: 1.7, b: 0.8, c: 0.0 },
-    skillSlug: 'web-performance',
+    skillSlug: 'react-virtual-dom',
     codeStub: {
       language: 'javascript',
       starterCode: 'function computeVisibleRange(scrollTop, containerHeight, itemHeight, totalItems, overscan = 2) {\n  // Return { startIndex, endIndex }\n}',
@@ -215,7 +215,7 @@ export const frontendQuestions = [
     track: 'frontend',
     roundType: 'technical',
     difficultyLevel: 'expert',
-    irtParams: { a: 2.1, b: 2.4, c: 0.0 },
+    irtParams: { a: 2.0, b: 2.4, c: 0.0 },
     skillSlug: 'react-fundamentals',
     idealAnswer: 'React Fiber is a reimplementation of React core algorithm that models the call stack as a linked-list tree of fiber nodes (child, sibling, return pointers). Reconciliation is split into two phases: 1) Render phase (asynchronous, interruptible): React walks the fiber tree, computing diffs and tagging effect flags using requestIdleCallback or MessageChannel time-slicing. If higher-priority work arrives, React yields to the browser event loop. 2) Commit phase (synchronous): React flushes all computed DOM mutations in a single batch to avoid layout thrashing.',
     keyConcepts: ['Fiber Data Structure', 'Time Slicing', 'Render vs Commit Phase', 'Cooperative Scheduling', 'WorkLoop'],
@@ -228,7 +228,7 @@ export const frontendQuestions = [
     roundType: 'technical',
     difficultyLevel: 'hard',
     irtParams: { a: 1.7, b: 1.3, c: 0.0 },
-    skillSlug: 'web-performance',
+    skillSlug: 'web-performance-vitals',
     idealAnswer: '1) LCP measures loading performance (target <2.5s). Optimize by preloading hero images (<link rel="preload">), CDN caching, removing render-blocking CSS/JS, and server-side rendering critical HTML. 2) INP measures UI responsiveness to clicks/keys (target <200ms). Optimize by breaking long tasks with scheduler.yield() or Web Workers, debouncing handlers, and minimizing React re-renders. 3) CLS measures visual stability (target <0.1). Optimize by specifying explicit width/height or aspect-ratio on images/videos/ads, font-display: optional to avoid FOIT/FOUT, and avoiding inserting DOM content above existing content.',
     keyConcepts: ['Core Web Vitals', 'LCP', 'INP', 'CLS', 'Layout Thrashing', 'Resource Prioritization'],
     rubricWeights: { technicalAccuracy: 0.35, conceptualDepth: 0.3, communication: 0.2, codeEfficiency: 0.05, problemSolving: 0.1 }
@@ -240,7 +240,7 @@ export const frontendQuestions = [
     roundType: 'technical',
     difficultyLevel: 'hard',
     irtParams: { a: 1.6, b: 1.5, c: 0.0 },
-    skillSlug: 'state-management',
+    skillSlug: 'micro-frontends',
     idealAnswer: 'Module Federation dynamically shares code across independent builds at runtime in the same window context, enabling seamless shared dependency singletons (e.g. one React instance) and fast custom events. However, style collisions and global namespace pollution require scoping (Shadow DOM or CSS Modules). Iframes provide sandboxed security and CSS isolation, but suffer from significant memory overhead, clumsy postMessage communication, modal popup clipping, and inability to share singletons.',
     keyConcepts: ['Module Federation', 'Micro-Frontends', 'Runtime Dependency Sharing', 'Iframe Sandboxing', 'Shadow DOM'],
     rubricWeights: { technicalAccuracy: 0.35, conceptualDepth: 0.3, communication: 0.2, codeEfficiency: 0.05, problemSolving: 0.1 }
@@ -254,7 +254,7 @@ export const frontendQuestions = [
     roundType: 'system_design',
     difficultyLevel: 'expert',
     irtParams: { a: 2.0, b: 2.1, c: 0.0 },
-    skillSlug: 'state-management',
+    skillSlug: 'websocket-realtime',
     idealAnswer: '1) Rendering: Use HTML5 Canvas or WebGL (e.g. Pixi.js or Konva) for high-performance rendering of 10,000+ vector paths with viewport culling and spatial indexing (R-Tree / BVH). Avoid DOM/SVG overhead for large canvas scenes. 2) Synchronization: Use Conflict-free Replicated Data Types (CRDTs like Yjs or Automerge) over WebSockets/WebRTC to ensure deterministic convergence without central server lock. 3) Undo/Redo: Use action inverted operations in an immutable history tree, isolating local edits from remote user actions. 4) Cursor tracking: Transmit cursor coordinates throttled at 30-60Hz over binary WebSockets with interpolation.',
     keyConcepts: ['WebGL / Canvas', 'CRDT (Yjs)', 'Spatial Indexing (R-Tree)', 'Viewport Culling', 'WebSocket Sync'],
     rubricWeights: { technicalAccuracy: 0.35, conceptualDepth: 0.3, communication: 0.15, codeEfficiency: 0.1, problemSolving: 0.1 }
@@ -268,7 +268,7 @@ export const frontendQuestions = [
     roundType: 'behavioral',
     difficultyLevel: 'medium',
     irtParams: { a: 1.3, b: 0.1, c: 0.0 },
-    skillSlug: 'state-management',
+    skillSlug: 'react-hooks',
     idealAnswer: 'STAR Structure: Situation: A monolith React app had massive un-memoized component trees and 15s build times causing regression bugs and 30% drop in sprint velocity. Task: Modernize core state architecture without halting roadmap. Action: Quantified business impact with error telemetry and build costs; negotiated a 20% refactor budget per sprint. Implemented incremental strangler pattern migrating messy Redux to Zustand. Result: Cut build time from 15s to 3s, lowered crash rates by 45%, and shipped subsequent features 30% faster.',
     keyConcepts: ['STAR Method', 'Stakeholder Alignment', 'Strangler Pattern', 'Quantifiable Metrics'],
     rubricWeights: { technicalAccuracy: 0.1, conceptualDepth: 0.2, communication: 0.4, codeEfficiency: 0.0, problemSolving: 0.3 }
@@ -277,20 +277,20 @@ export const frontendQuestions = [
 
 // Dynamically generate additional structured items to reach 32 frontend questions
 const additionalFrontendTopics = [
-  { title: 'CSS Grid vs Flexbox Alignment', prompt: 'When should CSS Grid be chosen over Flexbox? Explain one-dimensional vs two-dimensional layout paradigms.', b: -0.6, a: 1.1, slug: 'web-performance' },
-  { title: 'Service Worker Lifecycle and Caching', prompt: 'Detail the install, activate, and fetch lifecycle events in a Progressive Web App Service Worker.', b: 0.7, a: 1.4, slug: 'web-performance' },
+  { title: 'CSS Grid vs Flexbox Alignment', prompt: 'When should CSS Grid be chosen over Flexbox? Explain one-dimensional vs two-dimensional layout paradigms.', b: -0.6, a: 1.1, slug: 'css-flexbox-grid' },
+  { title: 'Service Worker Lifecycle and Caching', prompt: 'Detail the install, activate, and fetch lifecycle events in a Progressive Web App Service Worker.', b: 0.7, a: 1.4, slug: 'browser-storage-service-workers' },
   { title: 'React Server Components (RSC) Paradigm', prompt: 'How do React Server Components fundamentally differ from Server-Side Rendering (SSR) with hydration?', b: 1.4, a: 1.8, slug: 'react-fundamentals' },
-  { title: 'Zustand vs Redux Toolkit Architecture', prompt: 'Compare store architecture, boilerplate, and selector subscriptions between Zustand and Redux Toolkit.', b: 0.4, a: 1.3, slug: 'state-management' },
-  { title: 'Tree Shaking and SideEffects in Bundlers', prompt: 'What package.json field and bundler mechanisms allow Webpack or Vite to tree-shake unused exports?', b: 0.5, a: 1.5, slug: 'web-performance' },
+  { title: 'Zustand vs Redux Toolkit Architecture', prompt: 'Compare store architecture, boilerplate, and selector subscriptions between Zustand and Redux Toolkit.', b: 0.4, a: 1.3, slug: 'state-management-redux' },
+  { title: 'Tree Shaking and SideEffects in Bundlers', prompt: 'What package.json field and bundler mechanisms allow Webpack or Vite to tree-shake unused exports?', b: 0.5, a: 1.5, slug: 'frontend-build-tools-vite' },
   { title: 'Handling Memory Leaks in Single Page Applications', prompt: 'What are the top 3 causes of memory leaks in long-lived React SPAs and how do you profile them in Chrome DevTools?', b: 0.8, a: 1.6, slug: 'javascript-core' },
-  { title: 'Web Accessibility (a11y) & ARIA Live Regions', prompt: 'How do aria-live="polite" and aria-live="assertive" notify screen reader users of dynamic content updates?', b: -0.2, a: 1.2, slug: 'web-performance' },
+  { title: 'Web Accessibility (a11y) & ARIA Live Regions', prompt: 'How do aria-live="polite" and aria-live="assertive" notify screen reader users of dynamic content updates?', b: -0.2, a: 1.2, slug: 'html-semantics-a11y' },
   { title: 'Web Workers for CPU-Intensive Background Tasks', prompt: 'How do Web Workers communicate with the main UI thread, and what data structures can be transferred zero-copy via ArrayBuffer?', b: 0.9, a: 1.5, slug: 'javascript-core' },
-  { title: 'HTTP/2 vs HTTP/3 Multiplexing Impact on Bundling', prompt: 'Why is aggressive script bundling less necessary under HTTP/2 and HTTP/3 multiplexing?', b: 0.6, a: 1.3, slug: 'web-performance' },
-  { title: 'Shadow DOM Encapsulation Mechanisms', prompt: 'Explain the difference between open and closed mode Shadow DOM, and how custom CSS variables pierce shadow boundaries.', b: 0.7, a: 1.4, slug: 'web-performance' },
+  { title: 'HTTP/2 vs HTTP/3 Multiplexing Impact on Bundling', prompt: 'Why is aggressive script bundling less necessary under HTTP/2 and HTTP/3 multiplexing?', b: 0.6, a: 1.3, slug: 'networking-dns-tcp-http' },
+  { title: 'Shadow DOM Encapsulation Mechanisms', prompt: 'Explain the difference between open and closed mode Shadow DOM, and how custom CSS variables pierce shadow boundaries.', b: 0.7, a: 1.4, slug: 'html-semantics-a11y' },
   { title: 'React Suspense for Data Fetching', prompt: 'Explain how React Suspense interacts with promise throwing in render and error boundaries.', b: 1.1, a: 1.6, slug: 'react-fundamentals' },
   { title: 'Client-Side Routing: PushState vs Hash Routing', prompt: 'How does HTML5 History API pushState work under the hood, and what server configuration is required for SPA routes?', b: -0.4, a: 1.2, slug: 'javascript-core' },
-  { title: 'Optimistic UI Updates with Rollback', prompt: 'How do you structure client state to render optimistic updates immediately while safely rolling back on network failure?', b: 0.5, a: 1.5, slug: 'state-management' },
-  { title: 'Tailwind CSS JIT Engine Compilation', prompt: 'How does Tailwind CSS Just-In-Time compiler scan templates to generate minimal production CSS bundles?', b: -0.5, a: 1.1, slug: 'web-performance' },
+  { title: 'Optimistic UI Updates with Rollback', prompt: 'How do you structure client state to render optimistic updates immediately while safely rolling back on network failure?', b: 0.5, a: 1.5, slug: 'state-management-zustand' },
+  { title: 'Tailwind CSS JIT Engine Compilation', prompt: 'How does Tailwind CSS Just-In-Time compiler scan templates to generate minimal production CSS bundles?', b: -0.5, a: 1.1, slug: 'responsive-design-tailwind' },
   { title: 'IndexedDB vs LocalStorage for Large Offline Datasets', prompt: 'Why is IndexedDB asynchronous and preferred over synchronous LocalStorage for storing megabytes of structured data?', b: 0.2, a: 1.3, slug: 'javascript-core' },
   { title: 'WebRTC Peer-to-Peer Data Channel Connection', prompt: 'Explain the role of ICE candidates and STUN/TURN servers in establishing browser-to-browser peer connections.', b: 1.6, a: 1.9, slug: 'javascript-core' }
 ];

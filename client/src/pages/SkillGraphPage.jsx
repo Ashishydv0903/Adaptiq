@@ -1,15 +1,7 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, Suspense, lazy } from 'react';
 import { useNavigate } from 'react-router-dom';
-import ReactFlow, {
-  Controls,
-  Background,
-  MiniMap,
-  MarkerType,
-  useNodesState,
-  useEdgesState
-} from 'reactflow';
-import 'reactflow/dist/style.css';
-import api from '../utils/api';
+import api from '../services/api';
+import { useSafeQuery } from '../lib/queryClient';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
@@ -30,46 +22,47 @@ import {
   RefreshCw
 } from 'lucide-react';
 
+const SkillGraphCanvas = lazy(() => import('../components/skills/SkillGraphCanvas'));
+
+const EMPTY_GRAPH = {
+  nodes: [],
+  edges: [],
+  categories: [],
+  totalSkills: 0,
+  totalPrerequisiteEdges: 0,
+  provenMasteries: {}
+};
+
 export default function SkillGraphPage() {
   const navigate = useNavigate();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [graphData, setGraphData] = useState({
-    nodes: [],
-    edges: [],
-    categories: [],
-    totalSkills: 0,
-    totalPrerequisiteEdges: 0,
-    provenMasteries: {}
-  });
-
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedNode, setSelectedNode] = useState(null);
 
-  const fetchGraph = useCallback(async (category = null) => {
-    try {
-      setLoading(true);
-      setError(null);
+  const {
+    data: graphData = EMPTY_GRAPH,
+    isLoading: loading,
+    error: queryError,
+    refetch
+  } = useSafeQuery({
+    queryKey: ['skills', 'graph', selectedCategory],
+    queryFn: async () => {
       const params = {};
-      if (category && category !== 'All') {
-        params.category = category;
+      if (selectedCategory && selectedCategory !== 'All') {
+        params.category = selectedCategory;
       }
       const res = await api.get('/skills/graph', { params });
-      if (res.data?.success && res.data?.data) {
-        setGraphData(res.data.data);
-      }
-    } catch (err) {
-      console.error('Failed to load skill graph:', err);
-      setError(err.response?.data?.message || 'Failed to load skill taxonomy graph.');
-    } finally {
-      setLoading(false);
+      return res.data?.success && res.data?.data ? res.data.data : EMPTY_GRAPH;
     }
-  }, []);
+  });
 
-  useEffect(() => {
-    fetchGraph(selectedCategory);
-  }, [fetchGraph, selectedCategory]);
+  const error = queryError
+    ? queryError.response?.data?.message || 'Failed to load skill taxonomy graph.'
+    : null;
+
+  const fetchGraph = useCallback(() => {
+    refetch();
+  }, [refetch]);
 
   // Filtered nodes and edges based on search
   const { nodes, edges } = useMemo(() => {
@@ -97,6 +90,7 @@ export default function SkillGraphPage() {
     const styledNodes = filtered.map((n) => {
       const mastery = n.data?.mastery;
       const status = n.data?.status || 'unassessed';
+      const isRootCause = Boolean(n.data?.isRootCause);
 
       let bg = '#1e293b';
       let border = '#334155';
@@ -116,18 +110,28 @@ export default function SkillGraphPage() {
         textColor = '#fca5a5';
       }
 
+      if (isRootCause) {
+        border = '#f43f5e';
+      }
+
       return {
         ...n,
+        data: {
+          ...n.data,
+          label: isRootCause ? `ROOT CAUSE: ${n.data?.label || n.id}` : n.data?.label
+        },
         style: {
           background: bg,
-          border: `2px solid ${border}`,
+          border: isRootCause ? '3px solid #f43f5e' : `2px solid ${border}`,
           borderRadius: '12px',
           color: textColor,
           fontSize: '12px',
-          fontWeight: '600',
+          fontWeight: isRootCause ? '700' : '600',
           padding: '10px 14px',
           minWidth: '150px',
-          boxShadow: '0 4px 12px rgba(0, 0, 0, 0.4)',
+          boxShadow: isRootCause
+            ? '0 0 0 4px rgba(244, 63, 94, 0.35), 0 6px 18px rgba(244, 63, 94, 0.4)'
+            : '0 4px 12px rgba(0, 0, 0, 0.4)',
           cursor: 'pointer'
         }
       };
@@ -136,17 +140,9 @@ export default function SkillGraphPage() {
     return { nodes: styledNodes, edges: filteredEdges };
   }, [graphData, searchQuery]);
 
-  const [flowNodes, setNodes, onNodesChange] = useNodesState([]);
-  const [flowEdges, setEdges, onEdgesChange] = useEdgesState([]);
-
-  useEffect(() => {
-    setNodes(nodes);
-    setEdges(edges);
-  }, [nodes, edges, setNodes, setEdges]);
-
-  const handleNodeClick = (_, node) => {
+  const handleNodeClick = useCallback((_, node) => {
     setSelectedNode(node.data || null);
-  };
+  }, []);
 
   // Compute summary stats
   const stats = useMemo(() => {
@@ -247,6 +243,34 @@ export default function SkillGraphPage() {
           </div>
         </div>
 
+        {/* Highlighted Root Cause Callout Banner */}
+        {graphData.highlightedRootCause && (
+          <div
+            data-testid="skill-graph-root-cause-banner"
+            className="max-w-7xl mx-auto mt-3 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+          >
+            <div>
+              <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold uppercase tracking-wider text-[10px] mr-2">
+                Highlighted Root Cause
+              </span>
+              <span className="font-bold text-white">
+                {graphData.highlightedRootCause.name || graphData.highlightedRootCause.rootCauseSlug}
+              </span>
+              <span className="text-slate-300 ml-2">
+                (Mastery {Math.round((graphData.highlightedRootCause.mastery ?? 0) * 100)}%) blocks downstream{' '}
+                <strong className="text-rose-200">{graphData.highlightedRootCause.targetSkillName}</strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSearchQuery(graphData.highlightedRootCause.rootCauseSlug || '')}
+              className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold shrink-0 transition"
+            >
+              Focus Root Cause Node
+            </button>
+          </div>
+        )}
+
         {/* Filters and Search Bar */}
         <div className="max-w-7xl mx-auto mt-4 flex flex-col md:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto pb-2 md:pb-0 scrollbar-none">
@@ -301,7 +325,7 @@ export default function SkillGraphPage() {
               onRetry={() => fetchGraph(selectedCategory)}
             />
           </div>
-        ) : flowNodes.length === 0 ? (
+        ) : nodes.length === 0 ? (
           <div className="p-8 max-w-lg mx-auto">
             <EmptyState
               title="No Skills Found"
@@ -314,31 +338,20 @@ export default function SkillGraphPage() {
             />
           </div>
         ) : (
-          <ReactFlow
-            nodes={flowNodes}
-            edges={flowEdges}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onNodeClick={handleNodeClick}
-            fitView
-            minZoom={0.2}
-            maxZoom={1.8}
-            className="bg-[#071322]"
+          <Suspense
+            fallback={
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B192C]/90 z-10 space-y-3">
+                <div className="w-10 h-10 rounded-full border-3 border-[#1E3E62] border-t-[#52D68A] animate-spin" />
+                <span className="text-xs text-slate-400">Initializing interactive graph engine...</span>
+              </div>
+            }
           >
-            <Background color="#1E3E62" gap={24} size={1.2} />
-            <Controls className="!bg-[#0E2238] !border-[#1E3E62] !rounded-xl !fill-white" />
-            <MiniMap
-              nodeColor={(n) => {
-                const status = n.data?.status;
-                if (status === 'mastered') return '#10B981';
-                if (status === 'developing') return '#F59E0B';
-                if (status === 'gap') return '#EF4444';
-                return '#475569';
-              }}
-              maskColor="rgba(11, 25, 44, 0.75)"
-              className="!bg-[#0E2238] !border-[#1E3E62] !rounded-xl"
+            <SkillGraphCanvas
+              nodes={nodes}
+              edges={edges}
+              onNodeClick={handleNodeClick}
             />
-          </ReactFlow>
+          </Suspense>
         )}
 
         {/* Legend */}

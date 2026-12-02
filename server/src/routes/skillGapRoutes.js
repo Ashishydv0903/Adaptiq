@@ -42,6 +42,25 @@ const progressSchema = z.object({
   isCompleted: z.boolean().default(true)
 });
 
+const scoreResumeJdSchema = z.object({
+  resumeText: z.string().max(50000).optional().default(''),
+  jdText: z.string().min(10, 'Job description must be at least 10 characters long').max(30000)
+});
+
+const jdGenerateAssessmentSchema = z.object({
+  jdAnalysis: z.record(z.any()),
+  topGaps: z.array(z.any()).max(50).optional().default([])
+});
+
+const roadmapExportPdfSchema = z.object({
+  candidateName: z.string().max(200).optional(),
+  targetRole: z.string().max(200).optional().default('Senior Fullstack Engineer'),
+  matchPercentage: z.number().min(0).max(100).optional().default(75),
+  claimedVsProven: z.array(z.any()).max(100).optional().default([]),
+  topGaps: z.array(z.any()).max(50).optional().default([]),
+  roadmap: z.record(z.any()).optional().default({})
+});
+
 // All routes require authentication
 router.use(authenticate);
 
@@ -55,15 +74,15 @@ router.get('/graph', getSkillGraphData);
 router.post('/resume-parse', upload.single('resume'), uploadAndParseResume);
 
 // JD Analysis & Assessment Generation
-router.post('/score-resume-jd', scoreResumeAgainstJD);
+router.post('/score-resume-jd', validate(scoreResumeJdSchema), scoreResumeAgainstJD);
 router.post('/jd-analyze', validate(jdAnalyzeSchema), analyzeJobDescription);
-router.post('/jd-generate-assessment', generateAssessmentFromJD);
+router.post('/jd-generate-assessment', validate(jdGenerateAssessmentSchema), generateAssessmentFromJD);
 
 // Roadmap & Progress
 router.post('/roadmap', validate(roadmapSchema), generateCandidateRoadmap);
 router.patch('/roadmap/:id/progress', requireRoadmapOwnership, validate(progressSchema), updateRoadmapProgress);
 
 // PDF Export
-router.post('/roadmap/export-pdf', downloadRoadmapPdf);
+router.post('/roadmap/export-pdf', validate(roadmapExportPdfSchema), downloadRoadmapPdf);
 
 export default router;

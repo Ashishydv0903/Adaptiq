@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import axios from 'axios';
+import api from '../services/api';
+import { useSafeQuery } from '../lib/queryClient';
 import { useAuth } from '../context/AuthContext';
 import { AdaptIQLogo } from '../components/common/AdaptIQLogo';
 import { MascotRobot } from '../components/mascot/MascotRobot';
@@ -31,17 +32,16 @@ import {
 } from 'lucide-react';
 import { Button, Card, Badge } from '../components/ui';
 
+const DEFAULT_STATS = {
+  questionsCount: 160,
+  skillsCount: 84,
+  tracksCount: 7,
+  roundsCount: 5
+};
+
 export const LandingPage = () => {
   const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
-
-  // Dynamic platform statistics with curated build-time seed fallbacks
-  const [stats, setStats] = useState({
-    questionsCount: 160,
-    skillsCount: 84,
-    tracksCount: 7,
-    roundsCount: 5
-  });
 
   // "See it in action" active screenshot tab
   const [activeScreenshotTab, setActiveScreenshotTab] = useState('interview');
@@ -52,29 +52,32 @@ export const LandingPage = () => {
   // Contact email from env var or clean placeholder
   const contactEmail = import.meta.env.VITE_CONTACT_EMAIL || 'team@adaptiq.dev';
 
-  useEffect(() => {
-    let isMounted = true;
-    axios
-      .get('/api/public/stats')
-      .then((res) => {
-        if (isMounted && res.data?.success && res.data?.data) {
-          setStats((prev) => ({
-            ...prev,
-            questionsCount: res.data.data.questionsCount || prev.questionsCount,
-            skillsCount: res.data.data.skillsCount || prev.skillsCount,
-            tracksCount: res.data.data.tracksCount || prev.tracksCount,
-            roundsCount: res.data.data.roundsCount || prev.roundsCount
-          }));
+  const { data: queriedStats } = useSafeQuery({
+    queryKey: ['public', 'stats'],
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+    queryFn: async () => {
+      try {
+        const res = await api.get('/public/stats');
+        if (res.data?.success && res.data?.data) {
+          return res.data.data;
         }
-      })
-      .catch(() => {
+      } catch {
         // Retain build-time seed defaults
-      });
+      }
+      return DEFAULT_STATS;
+    }
+  });
 
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+  const stats = useMemo(
+    () => ({
+      questionsCount: queriedStats?.questionsCount || DEFAULT_STATS.questionsCount,
+      skillsCount: queriedStats?.skillsCount || DEFAULT_STATS.skillsCount,
+      tracksCount: queriedStats?.tracksCount || DEFAULT_STATS.tracksCount,
+      roundsCount: queriedStats?.roundsCount || DEFAULT_STATS.roundsCount
+    }),
+    [queriedStats]
+  );
 
   const toggleFaq = (index) => {
     setOpenFaq(openFaq === index ? null : index);
@@ -173,6 +176,7 @@ export const LandingPage = () => {
     interview: {
       title: 'Monaco Code Runner & WebRTC Video',
       subtitle: 'Stage 2 & 3 • Full-Screen Sandboxed Coding with Real-Time Proctoring',
+      webp: '/screenshots/interview-room.webp',
       image: '/screenshots/interview-room.svg',
       description:
         'Real-time execution in Judge0 CE sandbox with memory and time benchmarks, paired with non-intrusive client-side face landmark mesh monitoring.'
@@ -180,6 +184,7 @@ export const LandingPage = () => {
     feedback: {
       title: 'Explainable Feedback Modal',
       subtitle: 'SHAP Feature Attributions & Direct Answer Verification',
+      webp: '/screenshots/explainable-feedback.webp',
       image: '/screenshots/explainable-feedback.svg',
       description:
         'Transparent multi-dimensional score breakdown. Hallucinated quotes are strictly discarded, and counterfactual suggestions show exactly how to improve.'
@@ -187,6 +192,7 @@ export const LandingPage = () => {
     recruiter: {
       title: 'Recruiter Command Center',
       subtitle: 'Real-Time Proctor Alerts & Append-Only Audit Trail',
+      webp: '/screenshots/recruiter-monitor.webp',
       image: '/screenshots/recruiter-monitor.svg',
       description:
         'Live multi-candidate surveillance grid displaying head-pose telemetry, focus retention percentages, and automated escalation to red alerts.'
@@ -194,6 +200,7 @@ export const LandingPage = () => {
     roadmap: {
       title: 'Skill-Gap Dependency DAG',
       subtitle: 'Interactive Prerequisite Graph & Step-by-Step Study Plan',
+      webp: '/screenshots/skill-gap-graph.webp',
       image: '/screenshots/skill-gap-graph.svg',
       description:
         'Visualizes skill mastery and prerequisite relations, generating a step-by-step sequential learning schedule to close skill gaps.'
@@ -271,6 +278,13 @@ export const LandingPage = () => {
                 >
                   See it in Action
                 </Button>
+
+                <Link
+                  to="/science"
+                  className="text-xs sm:text-sm font-semibold text-[#52D68A] hover:underline px-2 py-2"
+                >
+                  About the Science &rarr;
+                </Link>
               </div>
 
               {/* Verified Trust Badges */}
@@ -440,7 +454,7 @@ export const LandingPage = () => {
       </section>
 
       {/* ================= SEE IT IN ACTION STRIP ================= */}
-      <section id="demo-strip" className="py-20 bg-[#0B192C] border-b border-[#1B3A60]">
+      <section id="demo-strip" style={{ contentVisibility: 'auto', containIntrinsicSize: '1px 760px' }} className="py-20 bg-[#0B192C] border-b border-[#1B3A60]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="text-center max-w-3xl mx-auto mb-12 space-y-3">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#52D68A]/10 text-[#52D68A] border border-[#52D68A]/20">
@@ -516,11 +530,18 @@ export const LandingPage = () => {
             </div>
 
             <div className="p-4 sm:p-6 bg-[#07101B]">
-              <img
-                src={screenshots[activeScreenshotTab].image}
-                alt={screenshots[activeScreenshotTab].title}
-                className="w-full h-auto rounded-xl border border-[#1B3A60]/80 shadow-inner"
-              />
+              <picture>
+                <source srcSet={screenshots[activeScreenshotTab].webp} type="image/webp" />
+                <img
+                  src={screenshots[activeScreenshotTab].image}
+                  alt={screenshots[activeScreenshotTab].title}
+                  width={1200}
+                  height={750}
+                  loading="lazy"
+                  decoding="async"
+                  className="w-full h-auto aspect-[16/10] rounded-xl border border-[#1B3A60]/80 shadow-inner"
+                />
+              </picture>
             </div>
 
             <div className="p-4 sm:p-5 bg-[#0F2238] border-t border-[#1B3A60] text-xs sm:text-sm text-slate-300">
@@ -531,7 +552,7 @@ export const LandingPage = () => {
       </section>
 
       {/* ================= FAQ SECTION ================= */}
-      <section className="py-20 bg-[#0F2238] border-b border-[#1B3A60]">
+      <section style={{ contentVisibility: 'auto', containIntrinsicSize: '1px 650px' }} className="py-20 bg-[#0F2238] border-b border-[#1B3A60]">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="text-center space-y-3 mb-12">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#52D68A]/10 text-[#52D68A] border border-[#52D68A]/20">

@@ -103,4 +103,9 @@ export const sessionAPI = {
   recordAuditEvent: (sessionId, data) => api.post(`/sessions/${sessionId}/audit-event`, data)
 };
 
+export const publicAPI = {
+  getDemoStatus: () => api.get('/public/demo/status'),
+  resetDemo: () => api.post('/public/demo/reset')
+};
+
 export default api;

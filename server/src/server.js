@@ -4,9 +4,15 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { connectDB } from './config/db.js';
 import { initSocket } from './services/socket.js';
+import { scoringQueue } from './services/scoring/scoringQueue.js';
 
 const app = createApp();
 const server = http.createServer(app);
+
+// Production HTTP Keep-Alive & backlog tuning so reverse proxies / load bursts don't race socket close
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+server.requestTimeout = 30000;
 
 // Initialize Socket.io
 initSocket(server, env.CLIENT_URL);
@@ -18,7 +24,12 @@ const startServer = async () => {
       logger.warn(`Database connection deferred: ${err.message}`);
     });
 
-    server.listen(env.PORT, '0.0.0.0', () => {
+    // Recover any unfinished scoring jobs from previous session / restart
+    await scoringQueue.recoverPendingJobs().catch((err) => {
+      logger.warn(`Scoring queue recovery notice: ${err.message}`);
+    });
+
+    server.listen(env.PORT, '0.0.0.0', 2048, () => {
       logger.info(`🚀 AdaptIQ Server running in ${env.NODE_ENV} mode on http://localhost:${env.PORT}`);
       if (!env.GEMINI_API_KEY) {
         logger.warn('⚠️ [AI CONFIGURATION] No GEMINI_API_KEY configured: AI scoring will use the heuristic scorer.');

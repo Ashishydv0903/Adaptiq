@@ -1,7 +1,12 @@
 import mongoose from 'mongoose';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
+
+export function hashRefreshToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
 
 const userSchema = new mongoose.Schema(
   {
@@ -60,9 +65,17 @@ const userSchema = new mongoose.Schema(
     },
     refreshTokens: [
       {
-        token: { type: String, required: true },
+        token: { type: String },
+        tokenHash: { type: String },
+        familyId: { type: String },
         expiresAt: { type: Date, required: true },
         createdAt: { type: Date, default: Date.now }
+      }
+    ],
+    revokedRefreshTokenHashes: [
+      {
+        tokenHash: { type: String, required: true },
+        revokedAt: { type: Date, default: Date.now }
       }
     ]
   },
@@ -99,12 +112,14 @@ userSchema.methods.generateAccessToken = function () {
   );
 };
 
-// Generate Refresh Token (JWT)
-userSchema.methods.generateRefreshToken = function () {
+// Generate Refresh Token (JWT with unique jti for safe sub-second rotation)
+userSchema.methods.generateRefreshToken = function (familyId = crypto.randomUUID()) {
   return jwt.sign(
     {
       id: this._id,
-      type: 'refresh'
+      type: 'refresh',
+      jti: crypto.randomUUID(),
+      familyId
     },
     env.JWT_REFRESH_SECRET,
     { expiresIn: env.JWT_REFRESH_EXPIRES_IN }

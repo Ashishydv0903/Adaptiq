@@ -37,6 +37,12 @@ const auditLogSchema = new mongoose.Schema(
       type: String,
       default: 'system'
     },
+    sessionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'AssessmentSession',
+      default: null,
+      index: true
+    },
     targetType: {
       type: String,
       enum: ['SESSION', 'QUESTION', 'REVIEW_ITEM', 'FAIRNESS_SYSTEM', 'PROCTOR_ALERT', 'EVIDENCE'],
@@ -72,6 +78,16 @@ const auditLogSchema = new mongoose.Schema(
     timestamps: true
   }
 );
+
+auditLogSchema.pre('save', function (next) {
+  if (!this.sessionId && this.targetType === 'SESSION' && mongoose.Types.ObjectId.isValid(this.targetId)) {
+    this.sessionId = this.targetId;
+  }
+  next();
+});
+
+// Performance compound index
+auditLogSchema.index({ sessionId: 1, createdAt: 1 });
 
 export const AuditLog = mongoose.model('AuditLog', auditLogSchema);
 export default AuditLog;

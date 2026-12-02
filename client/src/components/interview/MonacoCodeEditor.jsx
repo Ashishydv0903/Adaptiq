@@ -63,7 +63,8 @@ export const MonacoCodeEditor = ({
   code,
   onChange,
   onSubmitSolution,
-  submitting = false
+  submitting = false,
+  isProctorLocked = false
 }) => {
   const [language, setLanguage] = useState('javascript');
   const [activeTab, setActiveTab] = useState('tests'); // 'tests' | 'review' | 'hints'
@@ -190,6 +191,10 @@ export const MonacoCodeEditor = ({
 
   // Submit Final Code Solution
   const handleSubmitCode = async (options = {}) => {
+    if (isProctorLocked) {
+      setError('Cannot submit solution while proctoring integrity lock is active.');
+      return;
+    }
     if (!code || !code.trim()) {
       setError('Please provide code before submitting.');
       return;
@@ -210,7 +215,8 @@ export const MonacoCodeEditor = ({
           <select
             value={language}
             onChange={(e) => handleLanguageSelect(e.target.value)}
-            className="bg-slate-950 border border-slate-800 text-xs text-indigo-300 rounded-xl px-3 py-1.5 focus:outline-none focus:border-indigo-500 font-medium"
+            disabled={isProctorLocked}
+            className="bg-slate-950 border border-slate-800 text-xs text-indigo-300 rounded-xl px-3 py-1.5 focus:outline-none focus:border-indigo-500 font-medium disabled:opacity-50"
           >
             {LANGUAGE_CONFIGS.map((lang) => (
               <option key={lang.id} value={lang.id}>
@@ -231,7 +237,7 @@ export const MonacoCodeEditor = ({
           <button
             type="button"
             onClick={handleRequestReview}
-            disabled={reviewing || runningTests}
+            disabled={reviewing || runningTests || isProctorLocked}
             className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 text-xs font-medium rounded-xl border border-indigo-500/20 flex items-center gap-1.5 transition disabled:opacity-50"
           >
             {reviewing ? (
@@ -248,7 +254,7 @@ export const MonacoCodeEditor = ({
           <button
             type="button"
             onClick={handleRunSampleTests}
-            disabled={runningTests || submitting}
+            disabled={runningTests || submitting || isProctorLocked}
             className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-indigo-600/20 flex items-center gap-1.5 transition disabled:opacity-50"
           >
             {runningTests ? (
@@ -269,9 +275,14 @@ export const MonacoCodeEditor = ({
           height="380px"
           language={language === 'c++' ? 'cpp' : language}
           value={code}
-          onChange={(val) => onChange(val || '')}
+          onChange={(val) => {
+            if (!isProctorLocked) {
+              onChange(val || '');
+            }
+          }}
           theme="vs-dark"
           options={{
+            readOnly: submitting || isProctorLocked,
             fontSize: 13,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
@@ -615,7 +626,7 @@ export const MonacoCodeEditor = ({
         <button
           type="button"
           onClick={handleSubmitCode}
-          disabled={submitting}
+          disabled={submitting || isProctorLocked}
           className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-xl shadow-lg shadow-indigo-600/25 transition flex items-center gap-2 disabled:opacity-50"
         >
           {submitting ? (

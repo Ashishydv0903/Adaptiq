@@ -12,7 +12,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'behavioral',
     difficultyLevel: 'hard',
     irtParams: { a: 1.6, b: 0.8, c: 0.0 },
-    skillSlug: 'api-design',
+    skillSlug: 'database-connection-pooling',
     idealAnswer:
       'Situation: Database connection exhaustion caused 500 errors during Black Friday traffic spike. Task: As lead engineer, I owned immediate service restoration and root-cause analysis. Action: 1) Implemented connection pooling with pgbouncer. 2) Enabled circuit breakers in Express to shed non-critical telemetry writes. 3) Scaled read-replicas. Result: Restored 99.99% availability within 12 minutes, zero data loss, and added automated synthetic latency monitors.',
     keyConcepts: ['Incident Triage', 'Circuit Breakers', 'Root Cause Analysis', 'Post-Mortem Improvements'],
@@ -26,7 +26,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'hr',
     difficultyLevel: 'medium',
     irtParams: { a: 1.2, b: -0.2, c: 0.0 },
-    skillSlug: 'api-design',
+    skillSlug: 'rest-api-design',
     idealAnswer:
       'I translate technical debt into measurable business risk (e.g. latency impact on conversion, outage risk). I advocate for allocating a consistent 20% sprint capacity for stability and tech debt, creating shared engineering-product roadmaps rather than antagonistic trade-offs.',
     keyConcepts: ['Technical Debt Translation', 'Stakeholder Negotiation', 'Sprint Allocation', 'Business Empathy'],
@@ -56,7 +56,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'hr',
     difficultyLevel: 'medium',
     irtParams: { a: 1.1, b: -0.1, c: 0.0 },
-    skillSlug: 'react-fundamentals',
+    skillSlug: 'html-semantics-a11y',
     idealAnswer:
       'Accessibility is an engineering baseline, not a post-launch audit. I integrate axe-core and eslint-plugin-jsx-a11y into CI pipelines, enforce semantic HTML standards, and test keyboard navigation alongside screen readers to ensure WCAG 2.1 AA compliance from day one.',
     keyConcepts: ['WCAG 2.1 Compliance', 'CI Accessibility Gates', 'Semantic HTML', 'Inclusive Engineering'],
@@ -72,7 +72,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'behavioral',
     difficultyLevel: 'hard',
     irtParams: { a: 1.7, b: 1.0, c: 0.0 },
-    skillSlug: 'api-design',
+    skillSlug: 'distributed-locking-redlock',
     idealAnswer:
       'Situation: Inventory service showed double-allocation under concurrent checkout spikes. Task: Identify race window and implement zero-downtime fix. Action: Replicated issue using distributed load generator k6, added Redis Redlock distributed mutex with strict TTLs, and migrated Mongo updates to atomic findOneAndUpdate with optimistic concurrency versions. Result: 100% elimination of inventory overselling across 2M daily checkouts.',
     keyConcepts: ['Distributed Mutex', 'Optimistic Concurrency', 'Reproduction via Load Testing', 'Data Consistency'],
@@ -86,7 +86,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'hr',
     difficultyLevel: 'medium',
     irtParams: { a: 1.3, b: 0.0, c: 0.0 },
-    skillSlug: 'api-design',
+    skillSlug: 'express-framework',
     idealAnswer:
       'I frame feedback around principles and operational metrics rather than subjective preferences. I praise positive elements first, explain the architectural reason (e.g. N+1 queries, unindexed scans), provide code snippets or pairing sessions, and document agreed patterns in the engineering handbook.',
     keyConcepts: ['Empathetic Code Reviews', 'Architectural Guidance', 'Pairing Sessions', 'Engineering Culture'],
@@ -102,7 +102,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'behavioral',
     difficultyLevel: 'hard',
     irtParams: { a: 1.5, b: 0.7, c: 0.0 },
-    skillSlug: 'api-design',
+    skillSlug: 'infrastructure-as-code-terraform',
     idealAnswer:
       'Situation: A corrupted Terraform state file locked down multi-region Kubernetes deployments during a critical release. Task: Regain state integrity without deleting live production resources. Action: Established an incident response bridge, imported live AWS resource IDs into a recovered backup state file, and deployed immutable GitOps state locking in S3 with DynamoDB. Result: Restored deployment pipeline in 40 minutes and instituted branch-protection automated terraform plan checks.',
     keyConcepts: ['Incident Command', 'State Locking', 'Infrastructure as Code', 'Preventative Governance'],
@@ -116,7 +116,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'hr',
     difficultyLevel: 'medium',
     irtParams: { a: 1.2, b: -0.2, c: 0.0 },
-    skillSlug: 'api-design',
+    skillSlug: 'disaster-recovery-rpo-rto',
     idealAnswer:
       'Human error is a symptom of systemic failure, not the root cause. I lead post-mortems focused on guardrails: why did the system allow a single command to cause damage? We identify missing canary verification, IAM permission boundaries, and automated rollback triggers to protect all engineers.',
     keyConcepts: ['Blameless Culture', 'Systemic Guardrails', 'Automated Rollback', 'Psychological Safety'],
@@ -132,7 +132,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'behavioral',
     difficultyLevel: 'hard',
     irtParams: { a: 1.6, b: 0.9, c: 0.0 },
-    skillSlug: 'api-design',
+    skillSlug: 'feature-engineering-normalization',
     idealAnswer:
       'Situation: A recommendation model saw a 15% drop in click-through rate post-holiday season. Task: Pinpoint feature distribution shifts and retrain. Action: Analyzed Kolmogorov-Smirnov statistics across input features, identified covariate shift in seasonal user purchasing categories, and established automated retrain pipelines with Evidently AI and MLflow. Result: Restored model accuracy to 94% and established automated alert thresholds for drift.',
     keyConcepts: ['Covariate Drift', 'KS Test', 'Continuous Training', 'MLflow Monitoring'],
@@ -146,7 +146,7 @@ export const behavioralAndHrQuestions = [
     roundType: 'hr',
     difficultyLevel: 'medium',
     irtParams: { a: 1.3, b: 0.0, c: 0.0 },
-    skillSlug: 'api-design',
+    skillSlug: 'llm-evaluation-guardrails',
     idealAnswer:
       'I consider fairness an essential acceptance criterion prior to deployment. I calculate disparate impact ratios according to the EEOC 80% rule, equalize false positive/negative rates across groups, and balance training datasets using re-weighting or adversarial debiasing. I advocate transparent model cards for stakeholders.',
     keyConcepts: ['EEOC 80% Rule', 'Equalized Odds', 'Model Cards', 'Ethical AI Governance'],

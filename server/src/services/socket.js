@@ -332,8 +332,8 @@ export const initSocket = (httpServer, clientUrl = '*') => {
       }
     });
 
-    // AI Proctoring Event Stream (from useProctor Web Worker)
-    socket.on('proctor:event', async (payload = {}) => {
+    // Shared helper to process a single AI Proctoring event (used by immediate & 2s batch channels)
+    const processProctorEvent = async (payload = {}) => {
       try {
         const {
           sessionId,
@@ -511,6 +511,19 @@ export const initSocket = (httpServer, clientUrl = '*') => {
       } catch (err) {
         logger.error(`Error processing proctor:event in socket: ${err.message}`);
       }
+    };
+
+    // Immediate Proctoring Event Stream (used for RED severity or urgent alerts)
+    socket.on('proctor:event', async (payload = {}) => {
+      await processProctorEvent(payload);
+    });
+
+    // 2-Second Batched Proctoring Event Stream (yellow / orange non-critical events)
+    socket.on('proctor:events_batch', async ({ events = [] } = {}) => {
+      if (!Array.isArray(events) || events.length === 0) return;
+      for (const ev of events) {
+        await processProctorEvent(ev);
+      }
     });
 
     socket.on('disconnect', () => {
@@ -546,4 +559,14 @@ export const emitSessionCompleted = (sessionId, payload) => {
   }
 };
 
-export default { initSocket, getIO, emitAbilityUpdate, emitSessionCompleted };
+/**
+ * Emit background scoring completion and final score to candidate session room
+ */
+export const emitScoringCompleted = (sessionId, payload) => {
+  if (io) {
+    io.to(`session:${sessionId}`).emit('session:scoring_completed', payload);
+    io.to(`session:${sessionId}`).emit('scoring:complete', payload);
+  }
+};
+
+export default { initSocket, getIO, emitAbilityUpdate, emitSessionCompleted, emitScoringCompleted };

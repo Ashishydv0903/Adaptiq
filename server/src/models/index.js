@@ -10,4 +10,5 @@ export { Resource } from './Resource.js';
 export { Demographic } from './Demographic.js';
 export { ReviewQueueItem } from './ReviewQueueItem.js';
 export { AuditLog } from './AuditLog.js';
-export { Evidence } from './Evidence.js';
+export { Evidence, ProctorEvent } from './Evidence.js';
+export { ScoringJob } from './ScoringJob.js';

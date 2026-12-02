@@ -320,8 +320,32 @@ describe('Phase R3: Honest AI Layer & Scale Consistency Suite', () => {
       const body = res.json.mock.calls[0][0];
       expect(body.success).toBe(true);
       expect(body.data.provider).toBe('gemini');
-      expect(body.data.model).toBeDefined();
+      expect(body.data.model).toBe('gemini-3.5-flash-lite');
       expect(body.data.embeddingModel).toBeDefined();
+    });
+
+    test('checkAIHealth returns UP and 200 OK when a real/active key responds', async () => {
+      const originalKey = env.GEMINI_API_KEY;
+      try {
+        env.GEMINI_API_KEY = 'test_real_key_mock_active';
+        const { GoogleGenerativeAI } = await import('@google/generative-ai');
+        const mockGenerateContent = jest.fn().mockResolvedValue({
+          response: Promise.resolve({ text: () => 'pong' })
+        });
+        jest.spyOn(GoogleGenerativeAI.prototype, 'getGenerativeModel').mockReturnValue({
+          generateContent: mockGenerateContent
+        });
+
+        const health = await checkAIHealth();
+        expect(health.status).toBe('UP');
+        expect(health.online).toBe(true);
+        expect(health.model).toBe('gemini-3.5-flash-lite');
+        expect(typeof health.latencyMs).toBe('number');
+        expect(mockGenerateContent).toHaveBeenCalledWith('ping');
+      } finally {
+        env.GEMINI_API_KEY = originalKey;
+        jest.restoreAllMocks();
+      }
     });
   });
 });

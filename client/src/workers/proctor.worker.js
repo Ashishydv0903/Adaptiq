@@ -1,259 +1,133 @@
 /**
  * @file proctor.worker.js
- * AI Proctoring Web Worker
- * Pure rule logic engine off the main thread:
- * - Tracks incident durations (no face, looking away, speech in write mode)
- * - Assigns base severities per specification:
- *     MULTIPLE_FACES: RED
- *     IDENTITY_MISMATCH: RED
- *     PROHIBITED_OBJECT: RED
- *     NO_FACE: YELLOW -> ORANGE -> RED
- *     LOOKING_AWAY: YELLOW -> ORANGE
- * - Enforces multi-strike escalation: 3 yellows become an orange; 3 oranges become a red
+ * Off-Main-Thread AI Proctoring Web Worker
+ * - Runs MediaPipe FaceLandmarker (5 fps default), COCO-SSD (1 fps default),
+ *   and face-api biometric identity entirely off the main thread using
+ *   transferred ImageBitmap + OffscreenCanvas (<= 480 px).
+ * - Auto-throttles FPS when per-frame inference exceeds 120 ms.
+ * - Supports low-power mode toggle, tab-hidden pause/resume, and rule escalation.
  */
 
-const THRESHOLDS = {
-  maxYawDeg: 25,
-  maxPitchDeg: 20,
-  maxIrisOffset: 0.25,
-  maxEmbeddingDistance: 0.50,
-  durations: {
-    lookingAwayYellowMs: 1500,
-    lookingAwayOrangeMs: 3500,
-    noFaceYellowMs: 1200,
-    noFaceOrangeMs: 3000,
-    noFaceRedMs: 6000,
-    writeSpeechMs: 1200
-  },
-  escalation: {
-    yellowsToOrange: 3,
-    orangesToRed: 3
-  }
-};
+import { WorkerVisionHost } from './proctorWorkerEngine.js';
 
-// Session state tracking
-let noFaceStartTime = null;
-let lookingAwayStartTime = null;
-let writeSpeechStartTime = null;
-let eventHistory = [];
+const host = new WorkerVisionHost();
+let warmupCompleted = false;
+let isPaused = false;
 
-/**
- * Evaluates event escalation based on incident history
- */
-function applyEscalation(event) {
-  const initialSeverity = event.severity || 'yellow';
-  const pastYellows = eventHistory.filter((e) => e.severity === 'yellow').length;
-  const pastOranges = eventHistory.filter((e) => e.severity === 'orange').length;
-
-  let finalSeverity = initialSeverity;
-  let isEscalated = false;
-  let escalationReason = null;
-
-  if (initialSeverity === 'yellow') {
-    const totalYellows = pastYellows + 1;
-    if (totalYellows >= THRESHOLDS.escalation.yellowsToOrange && totalYellows % THRESHOLDS.escalation.yellowsToOrange === 0) {
-      finalSeverity = 'orange';
-      isEscalated = true;
-      escalationReason = `${THRESHOLDS.escalation.yellowsToOrange} yellow warnings escalated to ORANGE`;
-    }
-  }
-
-  if (finalSeverity === 'orange') {
-    const effectiveOranges = pastOranges + 1;
-    if (effectiveOranges >= THRESHOLDS.escalation.orangesToRed) {
-      finalSeverity = 'red';
-      isEscalated = true;
-      escalationReason = `${effectiveOranges} orange infractions escalated to RED`;
-    }
-  }
-
-  if (initialSeverity === 'red') {
-    finalSeverity = 'red';
-  }
-
-  const resultEvent = {
-    ...event,
-    initialSeverity,
-    severity: finalSeverity,
-    isEscalated,
-    escalationReason
-  };
-
-  eventHistory.push(resultEvent);
-  if (eventHistory.length > 100) {
-    eventHistory.shift();
-  }
-
-  return resultEvent;
-}
-
-self.onmessage = function (e) {
+self.onmessage = async function (e) {
   const { type, payload } = e.data || {};
 
+  if (type === 'WARMUP_VISION_MODELS') {
+    if (warmupCompleted) {
+      self.postMessage({ type: 'WARMUP_COMPLETE', cached: true, durationMs: 0 });
+      return;
+    }
+    const start = Date.now();
+    const assetsToWarm = payload?.assetUrls || [
+      '/models/mediapipe/face_landmarker.task',
+      '/models/coco-ssd/model.json',
+      '/models/face-api/tiny_face_detector_model-weights_manifest.json',
+      '/models/face-api/face_landmark_68_model-weights_manifest.json',
+      '/models/face-api/face_recognition_model-weights_manifest.json'
+    ];
+
+    let warmedCount = 0;
+    if (typeof fetch === 'function') {
+      await Promise.allSettled(
+        assetsToWarm.map(async (url) => {
+          try {
+            const res = await fetch(url, { cache: 'force-cache' });
+            if (res.ok) warmedCount += 1;
+          } catch {
+            // Ignore warm-up errors in offline / test contexts
+          }
+        })
+      );
+    }
+    warmupCompleted = true;
+    self.postMessage({
+      type: 'WARMUP_COMPLETE',
+      warmedCount,
+      durationMs: Date.now() - start
+    });
+    return;
+  }
+
+  if (type === 'INIT_MODELS') {
+    try {
+      await host.initModels(payload || {});
+      self.postMessage({
+        type: 'MODELS_READY',
+        metrics: host.rateController.getMetrics()
+      });
+    } catch (err) {
+      self.postMessage({
+        type: 'MODELS_ERROR',
+        error: err?.message || 'Failed to load proctoring models in Web Worker'
+      });
+    }
+    return;
+  }
+
+  if (type === 'SET_LOW_POWER_MODE') {
+    host.rateController.setLowPowerMode(Boolean(payload?.enabled));
+    self.postMessage({
+      type: 'RATE_METRICS_UPDATED',
+      metrics: host.rateController.getMetrics()
+    });
+    return;
+  }
+
+  if (type === 'PAUSE_DETECTION') {
+    isPaused = true;
+    host.ruleEngine.pause();
+    self.postMessage({ type: 'DETECTION_PAUSED' });
+    return;
+  }
+
+  if (type === 'RESUME_DETECTION') {
+    isPaused = false;
+    host.rateController.resetTimers();
+    self.postMessage({
+      type: 'DETECTION_RESUMED',
+      metrics: host.rateController.getMetrics()
+    });
+    return;
+  }
+
   if (type === 'RESET') {
-    noFaceStartTime = null;
-    lookingAwayStartTime = null;
-    writeSpeechStartTime = null;
-    eventHistory = [];
+    host.ruleEngine.reset();
+    host.rateController.resetTimers();
+    isPaused = false;
     self.postMessage({ type: 'RESET_COMPLETE' });
     return;
   }
 
+  if (type === 'PROCESS_FRAME') {
+    if (isPaused) {
+      if (payload?.bitmap?.close) {
+        try { payload.bitmap.close(); } catch {}
+      }
+      return;
+    }
+
+    const result = await host.processTransferredFrame(payload || {});
+    if (result) {
+      self.postMessage({
+        type: 'FRAME_RESULT',
+        ...result
+      });
+    }
+    return;
+  }
+
+  // Legacy synchronous rule evaluation message compatibility
   if (type === 'ANALYZE_PROCTOR_DATA') {
-    const {
-      faceCount = 0,
-      yaw = 0,
-      pitch = 0,
-      roll = 0,
-      irisOffset = 0,
-      isLookingAway = false,
-      objects = [],
-      identityResult = null,
-      audioMetrics = {},
-      timestamp = Date.now()
-    } = payload || {};
-
-    const detectedEvents = [];
-    const isoTimestamp = new Date(timestamp).toISOString();
-
-    // 1. Multiple Faces Check -> RED per spec
-    if (faceCount > 1) {
-      detectedEvents.push(
-        applyEscalation({
-          type: 'MULTIPLE_FACES',
-          severity: 'red',
-          confidence: 0.98,
-          metadata: { faceCount },
-          timestamp: isoTimestamp
-        })
-      );
-    }
-
-    // 2. Face Presence Check -> Yellow -> Orange -> Red
-    if (faceCount === 0) {
-      if (!noFaceStartTime) {
-        noFaceStartTime = timestamp;
-      }
-      const durationMs = timestamp - noFaceStartTime;
-      if (durationMs >= THRESHOLDS.durations.noFaceYellowMs) {
-        let severity = 'yellow';
-        if (durationMs >= THRESHOLDS.durations.noFaceRedMs) {
-          severity = 'red';
-        } else if (durationMs >= THRESHOLDS.durations.noFaceOrangeMs) {
-          severity = 'orange';
-        }
-
-        detectedEvents.push(
-          applyEscalation({
-            type: 'NO_FACE',
-            severity,
-            durationMs,
-            confidence: 0.95,
-            metadata: { durationMs },
-            timestamp: isoTimestamp
-          })
-        );
-      }
-    } else {
-      noFaceStartTime = null;
-    }
-
-    // 3. Head Pose & Iris Gaze Looking Away -> Yellow -> Orange
-    const hasPoseDeviation =
-      isLookingAway ||
-      Math.abs(yaw) > THRESHOLDS.maxYawDeg ||
-      Math.abs(pitch) > THRESHOLDS.maxPitchDeg ||
-      irisOffset > THRESHOLDS.maxIrisOffset;
-
-    if (faceCount === 1 && hasPoseDeviation) {
-      if (!lookingAwayStartTime) {
-        lookingAwayStartTime = timestamp;
-      }
-      const durationMs = timestamp - lookingAwayStartTime;
-      if (durationMs >= THRESHOLDS.durations.lookingAwayYellowMs) {
-        const severity =
-          durationMs >= THRESHOLDS.durations.lookingAwayOrangeMs ? 'orange' : 'yellow';
-
-        detectedEvents.push(
-          applyEscalation({
-            type: 'LOOKING_AWAY',
-            severity,
-            durationMs,
-            confidence: 0.90,
-            metadata: { durationMs, yaw, pitch, roll, irisOffset },
-            timestamp: isoTimestamp
-          })
-        );
-      }
-    } else if (faceCount >= 1 && !hasPoseDeviation) {
-      lookingAwayStartTime = null;
-    }
-
-    // 4. Prohibited Objects (cell phone, book, laptop, tv) -> RED per spec
-    if (objects && objects.length > 0) {
-      detectedEvents.push(
-        applyEscalation({
-          type: 'PROHIBITED_OBJECT',
-          severity: 'red',
-          confidence: objects[0].score || 0.85,
-          metadata: { detectedObjects: objects },
-          timestamp: isoTimestamp
-        })
-      );
-    }
-
-    // 5. Biometric Identity Mismatch -> RED per spec
-    if (identityResult && identityResult.faceFound && !identityResult.isMatch) {
-      detectedEvents.push(
-        applyEscalation({
-          type: 'IDENTITY_MISMATCH',
-          severity: 'red',
-          confidence: Math.min(0.99, Number((0.7 + identityResult.distance * 0.3).toFixed(2))),
-          metadata: {
-            distance: identityResult.distance,
-            threshold: identityResult.threshold
-          },
-          timestamp: isoTimestamp
-        })
-      );
-    }
-
-    // 6. Audio Checks
-    if (audioMetrics.isWriteMode && audioMetrics.speechDetected) {
-      if (!writeSpeechStartTime) {
-        writeSpeechStartTime = timestamp;
-      }
-      if (timestamp - writeSpeechStartTime >= THRESHOLDS.durations.writeSpeechMs) {
-        detectedEvents.push(
-          applyEscalation({
-            type: 'SPEECH_IN_WRITE_MODE',
-            severity: 'yellow',
-            confidence: 0.88,
-            metadata: { volume: audioMetrics.volume, mode: 'write' },
-            timestamp: isoTimestamp
-          })
-        );
-      }
-    } else {
-      writeSpeechStartTime = null;
-    }
-
-    if ((audioMetrics.twoSpeakerVariance ?? 0) >= 0.35) {
-      detectedEvents.push(
-        applyEscalation({
-          type: 'TWO_SPEAKER_HEURISTIC',
-          severity: 'orange',
-          confidence: 0.85,
-          metadata: { formantVariance: audioMetrics.twoSpeakerVariance },
-          timestamp: isoTimestamp
-        })
-      );
-    }
-
+    const detectedEvents = host.ruleEngine.evaluate(payload || {});
     self.postMessage({
       type: 'PROCTOR_EVALUATION',
       detectedEvents,
-      timestamp
+      timestamp: payload?.timestamp || Date.now()
     });
   }
 };

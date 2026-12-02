@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
-import { RecruiterLiveMonitor } from '../components/recruiter/RecruiterLiveMonitor';
+import { useSafeQuery } from '../lib/queryClient';
 import {
   Users,
   ShieldCheck,
@@ -27,66 +27,11 @@ import {
   RefreshCw,
   CheckCircle2
 } from 'lucide-react';
-import {
-  ResponsiveContainer,
-  RadarChart,
-  PolarGrid,
-  PolarAngleAxis,
-  PolarRadiusAxis,
-  Radar,
-  Legend,
-  Tooltip
-} from 'recharts';
 
-export const RecruiterDashboard = () => {
-  const { user } = useAuth();
-  const [candidates, setCandidates] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [trackFilter, setTrackFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [activeTab, setActiveTab] = useState('live_monitor');
+const RecruiterLiveMonitor = lazy(() => import('../components/recruiter/RecruiterLiveMonitor'));
+const CandidateComparisonRadar = lazy(() => import('../components/recruiter/CandidateComparisonRadar'));
 
-  // Multi-candidate comparison state
-  const [selectedIds, setSelectedIds] = useState([]);
-  const [showCompareModal, setShowCompareModal] = useState(false);
-
-  // Invite candidate state
-  const [showInviteModal, setShowInviteModal] = useState(false);
-  const [inviteLoading, setInviteLoading] = useState(false);
-  const [inviteSuccess, setInviteSuccess] = useState(null);
-  const [inviteForm, setInviteForm] = useState({
-    name: '',
-    email: '',
-    track: 'fullstack',
-    customNote: ''
-  });
-
-  // PDF report state
-  const [downloadingId, setDownloadingId] = useState(null);
-
-  // Fetch candidate cohort
-  const fetchCandidates = async () => {
-    setLoading(true);
-    try {
-      const res = await api.get('/users/recruiter/candidates');
-      if (res.data?.data?.candidates?.length) {
-        setCandidates(res.data.data.candidates);
-      } else {
-        setCandidates(getDefaultCandidates());
-      }
-    } catch (err) {
-      setCandidates(getDefaultCandidates());
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchCandidates();
-  }, []);
-
-  const getDefaultCandidates = () => [
+const getDefaultCandidates = () => [
     {
       id: 'c1',
       name: 'Sarah Connor',
@@ -159,6 +104,50 @@ export const RecruiterDashboard = () => {
     }
   ];
 
+export const RecruiterDashboard = () => {
+  const { user } = useAuth();
+  const [searchTerm, setSearchTerm] = useState('');
+  const [trackFilter, setTrackFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [activeTab, setActiveTab] = useState('live_monitor');
+
+  // Multi-candidate comparison state
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [showCompareModal, setShowCompareModal] = useState(false);
+
+  // Invite candidate state
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteSuccess, setInviteSuccess] = useState(null);
+  const [inviteForm, setInviteForm] = useState({
+    name: '',
+    email: '',
+    track: 'fullstack',
+    customNote: ''
+  });
+
+  // PDF report state
+  const [downloadingId, setDownloadingId] = useState(null);
+
+  const {
+    data: candidates = [],
+    isLoading: loading,
+    refetch: fetchCandidates
+  } = useSafeQuery({
+    queryKey: ['recruiter', 'candidates'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/users/recruiter/candidates');
+        if (res.data?.data?.candidates?.length) {
+          return res.data.data.candidates;
+        }
+        return getDefaultCandidates();
+      } catch {
+        return getDefaultCandidates();
+      }
+    }
+  });
+
   // Selection toggle
   const toggleSelectCandidate = (id) => {
     setSelectedIds((prev) =>
@@ -174,16 +163,19 @@ export const RecruiterDashboard = () => {
     }
   };
 
-  // Filter candidates
-  const filtered = candidates.filter((c) => {
-    const matchesSearch =
-      c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      c.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      c.track.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesTrack = trackFilter === 'ALL' || c.track.toLowerCase().includes(trackFilter.toLowerCase());
-    const matchesStatus = statusFilter === 'ALL' || c.status === statusFilter;
-    return matchesSearch && matchesTrack && matchesStatus;
-  });
+  // Filter candidates (memoized)
+  const filtered = useMemo(() => {
+    const q = searchTerm.toLowerCase();
+    return candidates.filter((c) => {
+      const matchesSearch =
+        c.name.toLowerCase().includes(q) ||
+        c.email.toLowerCase().includes(q) ||
+        c.track.toLowerCase().includes(q);
+      const matchesTrack = trackFilter === 'ALL' || c.track.toLowerCase().includes(trackFilter.toLowerCase());
+      const matchesStatus = statusFilter === 'ALL' || c.status === statusFilter;
+      return matchesSearch && matchesTrack && matchesStatus;
+    });
+  }, [candidates, searchTerm, trackFilter, statusFilter]);
 
   // Handle Candidate Invitation via Nodemailer
   const handleInviteSubmit = async (e) => {
@@ -221,35 +213,40 @@ export const RecruiterDashboard = () => {
     }
   };
 
-  // Selected candidates for comparison
-  const selectedCandidates = candidates.filter((c) => selectedIds.includes(c.id));
+  // Selected candidates for comparison (memoized)
+  const selectedCandidates = useMemo(
+    () => candidates.filter((c) => selectedIds.includes(c.id)),
+    [candidates, selectedIds]
+  );
 
-  // Comparative Radar Data
-  const radarMetrics = [
-    { metric: 'Latent Trait θ', key: 'thetaNorm' },
-    { metric: 'Coding Pass Rate', key: 'codingPassRate' },
-    { metric: 'STAR Behavioral', key: 'starBehavioral' },
-    { metric: 'Speech Fluency', key: 'wpmNorm' },
-    { metric: 'Integrity Index', key: 'integrity' },
-    { metric: 'Percentile Score', key: 'percentile' }
-  ];
+  // Comparative Radar Data (memoized)
+  const compareRadarData = useMemo(() => {
+    const radarMetrics = [
+      { metric: 'Latent Trait θ', key: 'thetaNorm' },
+      { metric: 'Coding Pass Rate', key: 'codingPassRate' },
+      { metric: 'STAR Behavioral', key: 'starBehavioral' },
+      { metric: 'Speech Fluency', key: 'wpmNorm' },
+      { metric: 'Integrity Index', key: 'integrity' },
+      { metric: 'Percentile Score', key: 'percentile' }
+    ];
 
-  const compareRadarData = radarMetrics.map((m) => {
-    const row = { metric: m.metric };
-    selectedCandidates.forEach((c) => {
-      let val = 0;
-      if (m.key === 'thetaNorm') {
-        const rawTheta = parseFloat(c.theta) || 0;
-        val = Math.min(100, Math.max(0, Math.round(((rawTheta + 3) / 6) * 100)));
-      } else if (m.key === 'wpmNorm') {
-        val = Math.min(100, Math.round(((c.wpm || 130) / 180) * 100));
-      } else {
-        val = c[m.key] || 75;
-      }
-      row[c.name] = val;
+    return radarMetrics.map((m) => {
+      const row = { metric: m.metric };
+      selectedCandidates.forEach((c) => {
+        let val = 0;
+        if (m.key === 'thetaNorm') {
+          const rawTheta = parseFloat(c.theta) || 0;
+          val = Math.min(100, Math.max(0, Math.round(((rawTheta + 3) / 6) * 100)));
+        } else if (m.key === 'wpmNorm') {
+          val = Math.min(100, Math.round(((c.wpm || 130) / 180) * 100));
+        } else {
+          val = c[m.key] || 75;
+        }
+        row[c.name] = val;
+      });
+      return row;
     });
-    return row;
-  });
+  }, [selectedCandidates]);
 
   const candidateColors = ['#6366f1', '#10b981', '#f59e0b', '#ec4899'];
 
@@ -282,7 +279,7 @@ export const RecruiterDashboard = () => {
             <Mail className="w-4 h-4" /> Invite Candidate
           </button>
           <button
-            onClick={fetchCandidates}
+            onClick={() => fetchCandidates()}
             disabled={loading}
             className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-all"
             title="Refresh pipeline"
@@ -323,7 +320,15 @@ export const RecruiterDashboard = () => {
       </div>
 
       {activeTab === 'live_monitor' ? (
-        <RecruiterLiveMonitor />
+        <Suspense
+          fallback={
+            <div className="bg-[#0F2238] border border-[#1B3A60] rounded-2xl p-12 text-center text-slate-400">
+              Loading live proctoring command center...
+            </div>
+          }
+        >
+          <RecruiterLiveMonitor />
+        </Suspense>
       ) : (
         <>
           {/* KPI Cards */}
@@ -605,37 +610,22 @@ export const RecruiterDashboard = () => {
 
             {/* Comparison Grid: Radar Chart + Metric Table */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-              {/* Radar Chart */}
+              {/* Radar Chart (Lazy-loaded & memoized) */}
               <div className="lg:col-span-5 bg-slate-950/60 border border-slate-800/80 rounded-2xl p-4 flex flex-col items-center">
                 <div className="text-xs font-semibold text-slate-300 mb-2">Multilateral Competency Radar</div>
-                <div className="w-full h-72">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <RadarChart data={compareRadarData}>
-                      <PolarGrid stroke="#334155" />
-                      <PolarAngleAxis dataKey="metric" stroke="#94a3b8" tick={{ fontSize: 10 }} />
-                      <PolarRadiusAxis stroke="#475569" angle={30} domain={[0, 100]} />
-                      {selectedCandidates.map((c, idx) => (
-                        <Radar
-                          key={c.id}
-                          name={c.name}
-                          dataKey={c.name}
-                          stroke={candidateColors[idx % candidateColors.length]}
-                          fill={candidateColors[idx % candidateColors.length]}
-                          fillOpacity={0.25}
-                        />
-                      ))}
-                      <Legend wrapperStyle={{ fontSize: 11, paddingTop: 10 }} />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#0f172a',
-                          borderColor: '#334155',
-                          borderRadius: 8,
-                          fontSize: 12
-                        }}
-                      />
-                    </RadarChart>
-                  </ResponsiveContainer>
-                </div>
+                <Suspense
+                  fallback={
+                    <div className="w-full h-72 flex items-center justify-center text-xs text-slate-400">
+                      Loading radar chart...
+                    </div>
+                  }
+                >
+                  <CandidateComparisonRadar
+                    data={compareRadarData}
+                    selectedCandidates={selectedCandidates}
+                    colors={candidateColors}
+                  />
+                </Suspense>
               </div>
 
               {/* Side-by-Side Metric Table */}

@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+.git
+.github
+client/dist
+coverage
+client/test-results
+client/playwright-report
+*.log
+.env
+.env.*
+!.env.example

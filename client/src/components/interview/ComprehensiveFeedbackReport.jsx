@@ -28,9 +28,12 @@ import {
   Laptop,
   Users,
   LogOut,
-  Activity
+  Activity,
+  Calculator
 } from 'lucide-react';
 import { api } from '../../services/api';
+import ScoreComputationDrawer from '../feedback/ScoreComputationDrawer.jsx';
+import IntegrityTimelineSection from '../proctoring/IntegrityTimelineSection.jsx';
 
 /**
  * Canonical Proctoring Known Limitations Text
@@ -82,6 +85,7 @@ export const ComprehensiveFeedbackReport = ({
   const [showQuestions, setShowQuestions] = useState(false);
   const [showLimitations, setShowLimitations] = useState(false);
   const [showAuditTimeline, setShowAuditTimeline] = useState(true);
+  const [showScoreDrawer, setShowScoreDrawer] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
 
   if (!feedbackData) return null;
@@ -261,7 +265,16 @@ export const ComprehensiveFeedbackReport = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowScoreDrawer(true)}
+              data-testid="open-score-drawer-btn"
+              className="px-4 py-2 bg-[#52D68A]/15 hover:bg-[#52D68A]/25 text-[#52D68A] text-xs font-bold rounded-xl border border-[#52D68A]/40 flex items-center gap-1.5 transition shadow-sm"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>How the score was computed</span>
+            </button>
             <button
               type="button"
               onClick={handleExportPdf}
@@ -700,7 +713,14 @@ export const ComprehensiveFeedbackReport = ({
           )}
         </div>
 
-        {/* Chronological Audit Log Timeline */}
+        {/* Integrity Timeline: Decayed Curve, Events & Blurred Evidence Snapshots */}
+        <IntegrityTimelineSection
+          integrityTimeline={feedbackData.integrityTimeline}
+          integrityMetrics={integrityMetrics}
+          auditLog={auditLog}
+        />
+
+        {/* Chronological Audit Log Timeline (Raw Collapsible Feed) */}
         <div className="bg-[#0B192C] rounded-2xl border border-[#1B3A60] p-4 sm:p-5 space-y-3">
           <button
             type="button"
@@ -1039,6 +1059,13 @@ export const ComprehensiveFeedbackReport = ({
           Return to Dashboard
         </button>
       </div>
+
+      <ScoreComputationDrawer
+        isOpen={showScoreDrawer}
+        onClose={() => setShowScoreDrawer(false)}
+        scoreExplanation={feedbackData.scoreExplanation}
+        fallbackScore={finalCandidateSummary?.interviewScore ?? finalScore}
+      />
     </div>
   );
 };

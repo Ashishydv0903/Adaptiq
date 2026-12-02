@@ -1,26 +1,30 @@
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import { TrendingUp, Activity, ShieldCheck } from 'lucide-react';
 
-export const AbilityMeter = ({ theta = 0.0, sem = 1.0, percentile = 50.0, isLive = false }) => {
-  // Normalize theta [-4.0, +4.0] to percentage [0, 100%]
-  const normalizedPercentage = Math.max(0, Math.min(100, ((theta + 4) / 8) * 100));
+export const AbilityMeter = memo(({ theta = 0.0, sem = 1.0, percentile = 50.0, isLive = false }) => {
+  // Memoize psychometric range calculations so timer re-renders stay cheap
+  const { normalizedPercentage, lowerPercentage, upperPercentage, ciWidth, tier } = useMemo(() => {
+    const normPct = Math.max(0, Math.min(100, ((theta + 4) / 8) * 100));
+    const lowerTheta = Math.max(-4.0, theta - sem);
+    const upperTheta = Math.min(4.0, theta + sem);
+    const lowerPct = Math.max(0, ((lowerTheta + 4) / 8) * 100);
+    const upperPct = Math.min(100, ((upperTheta + 4) / 8) * 100);
+    const width = Math.max(4, upperPct - lowerPct);
 
-  // Confidence Interval band: [theta - sem, theta + sem]
-  const lowerTheta = Math.max(-4.0, theta - sem);
-  const upperTheta = Math.min(4.0, theta + sem);
-  const lowerPercentage = Math.max(0, ((lowerTheta + 4) / 8) * 100);
-  const upperPercentage = Math.min(100, ((upperTheta + 4) / 8) * 100);
-  const ciWidth = Math.max(4, upperPercentage - lowerPercentage);
+    let resolvedTier = { label: 'Novice', color: 'text-rose-400', bg: 'bg-rose-500/10 border-rose-500/20' };
+    if (theta >= 2.0) resolvedTier = { label: 'Master', color: 'text-[#52D68A]', bg: 'bg-[#52D68A]/10 border-[#52D68A]/30' };
+    else if (theta >= 1.0) resolvedTier = { label: 'Proficient', color: 'text-sky-400', bg: 'bg-sky-500/10 border-sky-500/20' };
+    else if (theta >= 0.0) resolvedTier = { label: 'Competent', color: 'text-emerald-400', bg: 'bg-emerald-500/10 border-emerald-500/20' };
+    else if (theta >= -1.5) resolvedTier = { label: 'Developing', color: 'text-amber-400', bg: 'bg-amber-500/10 border-amber-500/20' };
 
-  const getTier = (val) => {
-    if (val >= 2.0) return { label: 'Master', color: 'text-[#52D68A]', bg: 'bg-[#52D68A]/10 border-[#52D68A]/30' };
-    if (val >= 1.0) return { label: 'Proficient', color: 'text-sky-400', bg: 'bg-sky-500/10 border-sky-500/20' };
-    if (val >= 0.0) return { label: 'Competent', color: 'text-emerald-400', bg: 'bg-emerald-500/10 border-emerald-500/20' };
-    if (val >= -1.5) return { label: 'Developing', color: 'text-amber-400', bg: 'bg-amber-500/10 border-amber-500/20' };
-    return { label: 'Novice', color: 'text-rose-400', bg: 'bg-rose-500/10 border-rose-500/20' };
-  };
-
-  const tier = getTier(theta);
+    return {
+      normalizedPercentage: normPct,
+      lowerPercentage: lowerPct,
+      upperPercentage: upperPct,
+      ciWidth: width,
+      tier: resolvedTier
+    };
+  }, [theta, sem]);
 
   return (
     <div className="bg-[#0F2238] border border-[#1B3A60] rounded-2xl p-4 shadow-xl space-y-3">
@@ -105,6 +109,6 @@ export const AbilityMeter = ({ theta = 0.0, sem = 1.0, percentile = 50.0, isLive
       </div>
     </div>
   );
-};
+});
 
 export default AbilityMeter;

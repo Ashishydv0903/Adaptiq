@@ -22,9 +22,40 @@ import {
   Resource,
   AssessmentSession,
   ResponseEvaluation,
-  Roadmap
+  Roadmap,
+  Evidence,
+  ReviewQueueItem,
+  AuditLog
 } from '../models/index.js';
 import { seedDatabase } from './index.js';
+import poolCache from '../services/cache/poolCache.js';
+import pdfCache from '../services/report/pdfCache.js';
+import {
+  extractScoringFeatures,
+  DEFAULT_RIDGE_WEIGHTS,
+  DEFAULT_RIDGE_BASELINE,
+  DEFAULT_RIDGE_INTERCEPT
+} from '../ml/scoringModel.js';
+import { calculateLinearShapValues } from '../ml/shap.js';
+
+function makeDemoSnapshotSvg(label, timestampText, accent = '#f59e0b') {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#071322"/>
+      <stop offset="100%" stop-color="#0f2942"/>
+    </linearGradient>
+  </defs>
+  <rect width="480" height="270" fill="url(#bg)"/>
+  <circle cx="240" cy="108" r="42" fill="#1e3a5f" stroke="${accent}" stroke-width="3"/>
+  <path d="M170 230 C170 175, 310 175, 310 230" fill="#1e3a5f" stroke="${accent}" stroke-width="2.5"/>
+  <rect x="16" y="16" width="230" height="28" rx="6" fill="#0b192c" fill-opacity="0.88" stroke="${accent}"/>
+  <text x="26" y="34" fill="#ffffff" font-family="monospace" font-size="12" font-weight="bold">${label}</text>
+  <rect x="16" y="230" width="180" height="24" rx="5" fill="#0b192c" fill-opacity="0.85"/>
+  <text x="24" y="246" fill="#94a3b8" font-family="monospace" font-size="11">${timestampText}</text>
+</svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
 
 export async function seedDemoData() {
   try {
@@ -38,7 +69,7 @@ export async function seedDemoData() {
     const questionCount = await Question.countDocuments();
     if (questionCount === 0) {
       logger.info('Base questions missing, running initial database seed...');
-      await seedDatabase();
+      await seedDatabase({ useExistingConnection: true });
     }
 
     // 2. Clean up previous demo data & users
@@ -56,10 +87,42 @@ export async function seedDemoData() {
       'alex.rivera@example.com'
     ];
 
+    const existingDemoUsers = await User.find({
+      $or: [{ isDemo: true }, { email: { $in: demoEmails } }]
+    }).select('_id').lean();
+    const existingDemoUserIds = existingDemoUsers.map((u) => u._id);
+
+    const existingDemoSessions = await AssessmentSession.find({
+      $or: [{ isDemo: true }, { candidateId: { $in: existingDemoUserIds } }]
+    }).select('_id').lean();
+    const existingDemoSessionIds = existingDemoSessions.map((s) => s._id);
+
+    await Evidence.deleteMany({
+      $or: [
+        { sessionId: { $in: existingDemoSessionIds } },
+        { candidateId: { $in: existingDemoUserIds } }
+      ]
+    });
+    await ReviewQueueItem.deleteMany({
+      $or: [
+        { sessionId: { $in: existingDemoSessionIds } },
+        { candidateId: { $in: existingDemoUserIds } }
+      ]
+    });
+    await AuditLog.deleteMany({
+      $or: [
+        { sessionId: { $in: existingDemoSessionIds } },
+        { actorId: { $in: existingDemoUserIds } }
+      ]
+    });
     await User.deleteMany({ $or: [{ isDemo: true }, { email: { $in: demoEmails } }] });
-    await AssessmentSession.deleteMany({ isDemo: true });
-    await ResponseEvaluation.deleteMany({ isDemo: true });
-    await Roadmap.deleteMany({ isDemo: true });
+    await AssessmentSession.deleteMany({ _id: { $in: existingDemoSessionIds } });
+    await ResponseEvaluation.deleteMany({
+      $or: [{ isDemo: true }, { sessionId: { $in: existingDemoSessionIds } }]
+    });
+    await Roadmap.deleteMany({
+      $or: [{ isDemo: true }, { candidateId: { $in: existingDemoUserIds } }]
+    });
     await Question.deleteMany({ isDemo: true });
 
     logger.info('Cleaned previous demo records.');
@@ -147,7 +210,7 @@ Requirements:
     logger.info('Seeding 12 completed assessment sessions with realistic IRT latent trait calibration...');
 
     const sessionsData = [
-      // 1. High Performer (Alan Turing) - Clean Proctoring
+      // 1. High Performer (Alan Turing) - Complete Explainable Demo Report + Integrity Timeline
       {
         candidate: demoCandidate,
         track: 'fullstack',
@@ -156,9 +219,10 @@ Requirements:
         theta: +1.65,
         sem: 0.28,
         percentile: 94.2,
-        integrityScore: 98,
-        integrityStatus: 'GREEN',
+        integrityScore: 86,
+        integrityStatus: 'YELLOW',
         redAlerts: false,
+        hasTimelineDemoEvents: true,
         dismissed: false,
         flaggedReview: false
       },
@@ -349,6 +413,46 @@ Requirements:
       const responses = [];
       const proctorEvents = [];
       const auditLog = [];
+      const trustDeductions = [];
+
+      if (s.hasTimelineDemoEvents) {
+        const t1 = new Date(sessionStartDate.getTime() + 1000 * 60 * 4);
+        const t2 = new Date(sessionStartDate.getTime() + 1000 * 60 * 9);
+        const t3 = new Date(sessionStartDate.getTime() + 1000 * 60 * 15);
+        proctorEvents.push(
+          {
+            eventType: 'tab_switch',
+            severity: 'WARNING',
+            timestamp: t1,
+            scoreDeduction: 5,
+            metadata: { durationSeconds: 4, message: 'Candidate briefly switched window focus while reading prompt.' }
+          },
+          {
+            eventType: 'looking_away',
+            severity: 'HIGH',
+            timestamp: t2,
+            scoreDeduction: 6,
+            metadata: { yawDeg: 28, durationMs: 3200, message: 'Sustained off-axis head gaze (>25 deg) for 3.2s.' }
+          },
+          {
+            eventType: 'paste_anomaly',
+            severity: 'WARNING',
+            timestamp: t3,
+            scoreDeduction: 3,
+            metadata: { charCount: 42, message: 'Short snippet pasted into code scratchpad.' }
+          }
+        );
+        auditLog.push(
+          { eventType: 'tab_switch', severity: 'WARNING', deduction: 5, durationMs: 4000, timestamp: t1 },
+          { eventType: 'looking_away', severity: 'HIGH', deduction: 6, durationMs: 3200, timestamp: t2 },
+          { eventType: 'paste_anomaly', severity: 'WARNING', deduction: 3, durationMs: 0, timestamp: t3 }
+        );
+        trustDeductions.push(
+          { reason: 'Window blur / tab switch (4s)', points: 5, timestamp: t1 },
+          { reason: 'Off-screen gaze excursion (>25°)', points: 6, timestamp: t2 },
+          { reason: 'Clipboard snippet paste (42 chars)', points: 3, timestamp: t3 }
+        );
+      }
 
       // Add proctoring events if flagged or red
       if (s.redAlerts) {
@@ -436,12 +540,13 @@ Requirements:
         integrityScore: s.integrityScore,
         integrityStatus: s.integrityStatus,
         integrityMetrics: {
-          facePresencePct: s.integrityStatus === 'RED' ? 72 : 98,
-          focusRetentionPct: s.integrityStatus === 'RED' ? 68 : 96,
-          tabSwitchCount: s.integrityStatus === 'RED' ? 4 : s.integrityStatus === 'YELLOW' ? 1 : 0,
+          facePresencePct: s.integrityStatus === 'RED' ? 72 : s.hasTimelineDemoEvents ? 94 : 98,
+          focusRetentionPct: s.integrityStatus === 'RED' ? 68 : s.hasTimelineDemoEvents ? 91 : 96,
+          tabSwitchCount: s.integrityStatus === 'RED' ? 4 : (s.hasTimelineDemoEvents || s.integrityStatus === 'YELLOW') ? 1 : 0,
           cameraAvailable: true,
           micAvailable: true,
-          trustScore: s.integrityScore
+          trustScore: s.integrityScore,
+          trustDeductions
         },
         recruiterNotes,
         proctoringEvents: proctorEvents,
@@ -454,46 +559,160 @@ Requirements:
 
       createdSessions.push(sessionDoc);
 
-      // Create rich ResponseEvaluation records for first 2 responses with SHAP feature attributions
+      if (s.hasTimelineDemoEvents || s.redAlerts) {
+        const firstEventTs = proctorEvents[0]?.timestamp || new Date(sessionStartDate.getTime() + 1000 * 60 * 4);
+        const secondEventTs = proctorEvents[1]?.timestamp || new Date(sessionStartDate.getTime() + 1000 * 60 * 9);
+        await Evidence.create([
+          {
+            sessionId: sessionDoc._id,
+            candidateId: s.candidate._id,
+            alertId: `demo-ev-${i}-1`,
+            eventType: proctorEvents[0]?.eventType || 'looking_away',
+            severity: s.redAlerts ? 'red' : 'yellow',
+            mediaType: 'snapshot',
+            storageProvider: 'local',
+            mimeType: 'image/svg+xml',
+            snapshotBase64: makeDemoSnapshotSvg(
+              s.redAlerts ? 'ALERT: MULTIPLE FACES' : 'GAZE EXCURSION (+4m)',
+              '00:04:12 • Confidence 91%',
+              s.redAlerts ? '#f43f5e' : '#f59e0b'
+            ),
+            capturedAt: firstEventTs,
+            metadata: { source: 'demo', label: 'Webcam capture during event #1' }
+          },
+          {
+            sessionId: sessionDoc._id,
+            candidateId: s.candidate._id,
+            alertId: `demo-ev-${i}-2`,
+            eventType: proctorEvents[1]?.eventType || 'paste_anomaly',
+            severity: 'orange',
+            mediaType: 'snapshot',
+            storageProvider: 'local',
+            mimeType: 'image/svg+xml',
+            snapshotBase64: makeDemoSnapshotSvg(
+              'FOCUS CHECK (+9m)',
+              '00:09:05 • Confidence 88%',
+              '#fb923c'
+            ),
+            capturedAt: secondEventTs,
+            metadata: { source: 'demo', label: 'Webcam capture during event #2' }
+          }
+        ]);
+      }
+
+      if (s.flaggedReview) {
+        await ReviewQueueItem.create({
+          sessionId: sessionDoc._id,
+          questionId: responses[2]?.questionId || fallbackQId,
+          candidateId: s.candidate._id,
+          candidateName: s.candidate.name,
+          triggerReason: s.redAlerts ? 'INTEGRITY_ANOMALY' : 'LOW_AI_CONFIDENCE',
+          severity: s.redAlerts ? 'CRITICAL' : 'HIGH',
+          originalScore: responses[2]?.score || 55,
+          confidenceScore: s.redAlerts ? 0.38 : 0.62,
+          candidateAnswer: responses[2]?.answer || 'Flagged demo candidate response',
+          rubricEvidence: ['Requires recruiter inspection of integrity timeline and rubric consensus.'],
+          status: 'pending'
+        });
+      }
+
+      // Create rich ResponseEvaluation records for first 2 responses with 7 SHAP contributions & 3-pass variance
       for (let rIdx = 0; rIdx < Math.min(2, responses.length); rIdx++) {
         const resp = responses[rIdx];
+        const demoRubricScores = rIdx === 0 && s.hasTimelineDemoEvents
+          ? { correctness: 8.8, depth: 7.8, clarity: 8.6, completeness: 8.0, relevance: 9.0 }
+          : {
+              correctness: Math.min(10, Math.max(1, Math.round(resp.score / 10))),
+              depth: Math.min(10, Math.max(1, Math.round(resp.score / 10 - 0.5))),
+              clarity: 8.5,
+              completeness: 8.0,
+              relevance: 9.0
+            };
+        const conceptCovRatio = rIdx === 0 && s.hasTimelineDemoEvents ? 0.82 : 0.78;
+        const semSimRatio = rIdx === 0 && s.hasTimelineDemoEvents ? 0.86 : 0.80;
+        const sevenFeatures = extractScoringFeatures({
+          rubricScores: demoRubricScores,
+          conceptCoverageRatio: conceptCovRatio,
+          semanticSimilarity: semSimRatio
+        });
+        const shapFull = calculateLinearShapValues({
+          features: sevenFeatures,
+          weights: DEFAULT_RIDGE_WEIGHTS,
+          intercept: DEFAULT_RIDGE_INTERCEPT,
+          baseline: DEFAULT_RIDGE_BASELINE
+        });
+        const answerExcerpt1 = 'Using Cache-Aside with Redis TTL jitter keeps database read latency predictable while preventing thundering-herd stampedes.';
+        const answerExcerpt2 = 'Idempotent event consumers and write-behind replication preserve consistency across service boundaries.';
+        const demoAnswerText = rIdx === 0 && s.hasTimelineDemoEvents
+          ? `${answerExcerpt1} ${answerExcerpt2} However, cross-region quorum leases could still improve partition tolerance.`
+          : resp.answer;
+
         await ResponseEvaluation.create({
           sessionId: sessionDoc._id,
           questionId: resp.questionId,
-          candidateAnswer: resp.answer,
-          score: resp.score,
-          rawScore: resp.score / 10,
+          candidateAnswer: demoAnswerText,
+          score: Math.round(shapFull.predictedScore),
+          rawScore: shapFull.predictedScore,
           isDemo: true,
           evaluatedBy: resp.evaluatedBy,
-          model: 'gemini-1.5-flash',
-          rubricScores: {
-            correctness: Math.min(10, Math.max(1, Math.round(resp.score / 10))),
-            depth: Math.min(10, Math.max(1, Math.round(resp.score / 10 - 0.5))),
-            clarity: 8.5,
-            completeness: 8.0,
-            relevance: 9.0
+          model: 'gemini-2.5-flash',
+          variance: 0.0625,
+          semanticSimilarity: semSimRatio,
+          features: sevenFeatures,
+          rubricScores: demoRubricScores,
+          rubricDetails: {
+            passesRun: 3,
+            variance: 0.0625,
+            passes: [
+              { pass: 1, correctness: 8.5, depth: 7.5, clarity: 8.5, completeness: 8.0, relevance: 9.0, composite: 82.9 },
+              { pass: 2, correctness: 9.0, depth: 8.0, clarity: 8.6, completeness: 8.0, relevance: 9.0, composite: 85.2 },
+              { pass: 3, correctness: 8.8, depth: 7.8, clarity: 8.6, completeness: 8.0, relevance: 9.0, composite: 84.3 }
+            ],
+            correctness: {
+              score: demoRubricScores.correctness,
+              justification: 'Accurately explains Cache-Aside read/write flow and Redis TTL stampede protection.',
+              evidenceQuotes: [answerExcerpt1],
+              verifiedQuotes: [answerExcerpt1]
+            },
+            depth: {
+              score: demoRubricScores.depth,
+              justification: 'Identifies thundering-herd jitter and idempotent event handling; partition lease details could be deeper.',
+              evidenceQuotes: [answerExcerpt2],
+              verifiedQuotes: [answerExcerpt2]
+            },
+            clarity: {
+              score: demoRubricScores.clarity,
+              justification: 'Concise systems terminology with logical progression.',
+              evidenceQuotes: [answerExcerpt1],
+              verifiedQuotes: [answerExcerpt1]
+            },
+            completeness: {
+              score: demoRubricScores.completeness,
+              justification: 'Covers caching, TTL jitter, and consumer idempotency; omits explicit quorum lease math.',
+              evidenceQuotes: [answerExcerpt2],
+              verifiedQuotes: [answerExcerpt2]
+            },
+            relevance: {
+              score: demoRubricScores.relevance,
+              justification: 'Directly answers distributed caching reliability trade-offs without filler.',
+              evidenceQuotes: [answerExcerpt1],
+              verifiedQuotes: [answerExcerpt1]
+            }
           },
-          shap: {
-            correctness: +1.65,
-            depth: +1.10,
-            clarity: +0.45,
-            completeness: +0.30,
-            relevance: +0.80
+          conceptCoverage: {
+            coverageRatio: conceptCovRatio,
+            coveredConcepts: ['Cache-Aside Pattern', 'TTL Jitter', 'Idempotent Consumers', 'Write-Behind Replication'],
+            missingConcepts: ['Distributed Cache Invalidation', 'Split-Brain Quorum Leases']
           },
-          shapAttributions: {
-            correctness: { value: 8.5, attribution: +1.65, baseline: 5.0 },
-            depth: { value: 7.5, attribution: +1.10, baseline: 5.0 },
-            clarity: { value: 8.5, attribution: +0.45, baseline: 5.0 },
-            completeness: { value: 8.0, attribution: +0.30, baseline: 5.0 },
-            relevance: { value: 9.0, attribution: +0.80, baseline: 5.0 }
-          },
+          shap: shapFull,
+          shapAttributions: shapFull.attributions,
           counterfactuals: [
             {
               concept: 'Distributed Cache Invalidation',
               currentStatus: 'Partial Coverage',
               potentialGain: 8,
-              simulatedScore: resp.score + 8,
-              currentScore: resp.score,
+              simulatedScore: Math.min(100, Math.round(shapFull.predictedScore + 8)),
+              currentScore: Math.round(shapFull.predictedScore),
               recommendation: 'Explicitly describe Cache-Aside probabilistic early expiration and CDC invalidation streams.',
               dimension: 'depth'
             },
@@ -501,22 +720,22 @@ Requirements:
               concept: 'Split-Brain Mitigation',
               currentStatus: 'Missing',
               potentialGain: 6,
-              simulatedScore: resp.score + 14,
-              currentScore: resp.score,
-              recommendation: 'Detail quorum read/write consistency leases under network partition partitions.',
+              simulatedScore: Math.min(100, Math.round(shapFull.predictedScore + 14)),
+              currentScore: Math.round(shapFull.predictedScore),
+              recommendation: 'Detail quorum read/write consistency leases under network partitions.',
               dimension: 'correctness'
             }
           ],
           feedback: {
             strengths: [
               'Clear and structured explanation of service architecture boundaries.',
-              'Good understanding of database write-behind buffering.'
+              'Solid grasp of Cache-Aside TTL jitter and idempotent consumers.'
             ],
             improvements: [
-              'Include explicit fault isolation and retry backoff formulas.',
-              'Discuss memory tradeoffs when caching unindexed objects.'
+              'Include explicit fault isolation and CDC invalidation streams.',
+              'Detail quorum lease trade-offs under network partitions.'
             ],
-            summary: 'Strong technical foundations with concise technical vocabulary.'
+            summary: 'Strong technical foundations with concise architectural vocabulary.'
           }
         });
       }
@@ -639,11 +858,42 @@ Requirements:
       await Question.create(pq);
     }
 
-    logger.info('✅ Seeded 3 pending AI questions in admin approval queue');
+    // 8. Seed one deterministic Mantel-Haenszel Category C Biased Item for Fairness DIF Audit
+    await Question.create({
+      title: 'Idiomatic Colloquial Monologue',
+      prompt: 'Analyze the colloquial regional workplace idiom and rewrite it for enterprise stakeholder alignment.',
+      difficultyLevel: 'hard',
+      track: 'fullstack',
+      roundType: 'technical',
+      topic: 'Communication & Culture Fit',
+      status: 'review',
+      isDemo: true,
+      idealAnswer: 'Focus strictly on measurable API SLAs and neutral engineering terminology free of cultural idioms.',
+      difStats: {
+        deltaMH: -2.42,
+        alphaMH: 0.35,
+        category: 'C',
+        chiSquare: 14.8,
+        pValue: 0.00012,
+        flaggedForBias: true,
+        lastAuditedAt: new Date()
+      },
+      testCases: []
+    });
+
+    logger.info('✅ Seeded 3 pending AI questions and 1 Mantel-Haenszel biased DIF item');
+
+    // Invalidate caches
+    poolCache.invalidateAll();
+    poolCache.invalidateSkillTaxonomy();
+    poolCache.invalidateSkillGraph();
+    pdfCache.clear?.();
 
     logger.info('🎉 AdaptIQ Demo Data Seed Completed Successfully!');
     return {
       success: true,
+      demoSessionId: createdSessions[0]?._id ? String(createdSessions[0]._id) : null,
+      flaggedSessionId: createdSessions[3]?._id ? String(createdSessions[3]._id) : null,
       sessionsCount: createdSessions.length,
       usersCount: 3 + createdCohortUsers.length,
       roadmapId: demoRoadmap._id

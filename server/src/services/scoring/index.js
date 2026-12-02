@@ -163,6 +163,15 @@ export async function executeScoringPipeline({
     shap: linearShap,
     counterfactuals,
     modelAnswerDiff,
+    meta: rubricResult.meta || {
+      latencyMs: 1,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: 0,
+      passesRun: rubricResult.runCount || 1,
+      cacheHit: false
+    },
     evaluatedAt: new Date().toISOString()
   };
 }

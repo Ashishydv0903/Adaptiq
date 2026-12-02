@@ -30,7 +30,7 @@ const responseEvaluationSchema = new mongoose.Schema(
     },
     model: {
       type: String,
-      default: 'gemini-1.5-flash'
+      default: 'gemini-3.5-flash-lite'
     },
     isDemo: {
       type: Boolean,
@@ -113,12 +113,26 @@ const responseEvaluationSchema = new mongoose.Schema(
       improvements: [{ type: String }],
       modelAnswerDiff: { type: String, default: '' },
       summary: { type: String, default: '' }
+    },
+    meta: {
+      latencyMs: { type: Number, default: 0 },
+      promptTokens: { type: Number, default: 0 },
+      completionTokens: { type: Number, default: 0 },
+      totalTokens: { type: Number, default: 0 },
+      estimatedCostUsd: { type: Number, default: 0 },
+      passesRun: { type: Number, default: 1 },
+      cacheHit: { type: Boolean, default: false }
     }
   },
   {
     timestamps: true
   }
 );
+
+// Performance compound and unique indexes
+responseEvaluationSchema.index({ sessionId: 1, questionId: 1 }, { unique: true });
+responseEvaluationSchema.index({ sessionId: 1, createdAt: 1 });
+responseEvaluationSchema.index({ score: 1, questionId: 1 });
 
 export const ResponseEvaluation = mongoose.model('ResponseEvaluation', responseEvaluationSchema);
 export default ResponseEvaluation;

@@ -4,9 +4,6 @@
  * (cell phone, book, laptop, tv) with confidence scores using local model weights.
  */
 
-import * as tf from '@tensorflow/tfjs';
-import * as cocoSsd from '@tensorflow-models/coco-ssd';
-
 let detectorInstance = null;
 let initPromise = null;
 
@@ -21,11 +18,12 @@ const PROHIBITED_CLASSES = new Set([
 
 /**
  * Initializes and returns the COCO-SSD object detector using local weights.
+ * Dynamically imports TensorFlow.js & COCO-SSD only after consent.
  *
  * @param {Object} [options]
  * @param {string} [options.modelUrl='/models/coco-ssd/model.json']
  * @param {string} [options.base='lite_mobilenet_v2']
- * @returns {Promise<cocoSsd.ObjectDetection>}
+ * @returns {Promise<any>}
  */
 export async function initObjectDetector({
   modelUrl = '/models/coco-ssd/model.json',
@@ -40,6 +38,10 @@ export async function initObjectDetector({
 
   initPromise = (async () => {
     try {
+      const [tf, cocoSsd] = await Promise.all([
+        import('@tensorflow/tfjs'),
+        import('@tensorflow-models/coco-ssd')
+      ]);
       await tf.ready();
       const model = await cocoSsd.load({
         base,
@@ -50,7 +52,7 @@ export async function initObjectDetector({
     } catch (err) {
       initPromise = null;
       console.error('Fatal: Failed to load COCO-SSD Object Detector:', err);
-      throw new Error(`COCO-SSD Object Detector failed to load from ${modelUrl}: ${err.message}`);
+      throw new Error(`COCO-SSD Object Detector failed to load from ${modelUrl}: ${err.message}`, { cause: err });
     }
   })();
 

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth, getDashboardPathForRole } from '../context/AuthContext';
 import { AdaptIQLogo } from '../components/common/AdaptIQLogo';
-import { UserPlus, User, Mail, Key, AlertCircle } from 'lucide-react';
+import { UserPlus, User, Mail, Key, AlertCircle, GraduationCap, Briefcase, CheckCircle2 } from 'lucide-react';
 
 export const RegisterPage = () => {
   const { register } = useAuth();
@@ -12,6 +12,7 @@ export const RegisterPage = () => {
     name: '',
     email: '',
     password: '',
+    role: 'candidate',
     demographicGroup: 'unspecified'
   });
   const [error, setError] = useState('');
@@ -46,7 +47,9 @@ export const RegisterPage = () => {
           </div>
           <h2 className="text-2xl font-bold text-white tracking-tight">Create your Account</h2>
           <p className="text-sm text-slate-300 mt-1">
-            Join AdaptIQ to practice mock interviews with plain-English feedback.
+            {formData.role === 'recruiter'
+              ? 'Join AdaptIQ to create assessments and monitor live candidate interviews.'
+              : 'Join AdaptIQ to practice mock interviews with plain-English feedback.'}
           </p>
         </div>
 
@@ -60,6 +63,60 @@ export const RegisterPage = () => {
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Account Role Selection */}
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-200 mb-2">
+              I am joining as:
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, role: 'candidate' })}
+                className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                  formData.role === 'candidate'
+                    ? 'bg-[#52D68A]/10 border-[#52D68A] text-white ring-1 ring-[#52D68A]'
+                    : 'bg-[#0B192C] border-[#1B3A60] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between w-full mb-1">
+                  <GraduationCap className={`w-5 h-5 ${formData.role === 'candidate' ? 'text-[#52D68A]' : 'text-slate-400'}`} />
+                  {formData.role === 'candidate' && <CheckCircle2 className="w-4 h-4 text-[#52D68A]" />}
+                </div>
+                <div>
+                  <div className={`text-xs font-bold ${formData.role === 'candidate' ? 'text-white' : 'text-slate-300'}`}>
+                    Student / Candidate
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-tight">
+                    Practice interviews & study plans
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFormData({ ...formData, role: 'recruiter' })}
+                className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                  formData.role === 'recruiter'
+                    ? 'bg-amber-400/10 border-amber-400 text-white ring-1 ring-amber-400'
+                    : 'bg-[#0B192C] border-[#1B3A60] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between w-full mb-1">
+                  <Briefcase className={`w-5 h-5 ${formData.role === 'recruiter' ? 'text-amber-400' : 'text-slate-400'}`} />
+                  {formData.role === 'recruiter' && <CheckCircle2 className="w-4 h-4 text-amber-400 text-right" />}
+                </div>
+                <div>
+                  <div className={`text-xs font-bold ${formData.role === 'recruiter' ? 'text-white' : 'text-slate-300'}`}>
+                    Recruiter / Employer
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-tight">
+                    Create JDs & monitor candidates
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-200 mb-1.5">
               Full Name

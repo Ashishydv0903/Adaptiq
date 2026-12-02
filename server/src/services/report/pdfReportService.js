@@ -3,21 +3,13 @@
  * Compiles a comprehensive candidate performance report into an enterprise PDF document.
  */
 
+import fs from 'fs';
 import { logger } from '../../config/logger.js';
+import { browserManager } from './browserManager.js';
+import { pdfCache } from './pdfCache.js';
+import { pdfJobQueue } from './pdfQueue.js';
 
-let _puppeteer = null;
-async function getPuppeteer() {
-  if (!_puppeteer) {
-    try {
-      const mod = await import('puppeteer');
-      _puppeteer = mod.default || mod;
-    } catch (err) {
-      logger.warn(`Puppeteer load error: ${err.message}`);
-      return null;
-    }
-  }
-  return _puppeteer;
-}
+export { browserManager, pdfCache, pdfJobQueue };
 
 /**
  * Generates an executive, branded assessment session PDF report.
@@ -26,9 +18,28 @@ async function getPuppeteer() {
  * @param {Object} params.session - Completed AssessmentSession document
  * @param {Object} params.user - Candidate user object
  * @param {Array<Object>} [params.evaluations=[]] - Associated ResponseEvaluation records
+ * @param {string} [params.reportVersion='v1'] - Report template version for caching
+ * @param {boolean} [params.bypassCache=false] - Skip cache check
  * @returns {Promise<Buffer>} Generated PDF buffer
  */
-export async function generateSessionReportPdf({ session, user, evaluations = [] }) {
+export async function generateSessionReportPdf({
+  session,
+  user,
+  evaluations = [],
+  reportVersion = 'v1',
+  bypassCache = false
+}) {
+  const sessionId = session._id || session.id || 'default';
+  const cacheKey = pdfCache.generateKey(sessionId, reportVersion);
+
+  // Check 1-hour PDF Cache
+  if (!bypassCache) {
+    const cached = pdfCache.get(cacheKey);
+    if (cached) {
+      logger.info(`📄 [PdfService] PDF cache HIT for session report ${sessionId} (${cached.length} bytes)`);
+      return cached;
+    }
+  }
   const candidateName = user?.name || session.candidateName || 'Verified Candidate';
   const track = (session.track || 'fullstack').toUpperCase();
   const abilityTheta = session.abilityTheta !== undefined ? Number(session.abilityTheta).toFixed(2) : '+0.82';
@@ -258,31 +269,36 @@ export async function generateSessionReportPdf({ session, user, evaluations = []
     </html>
   `;
 
-  // Launch Puppeteer with sandboxed flags
+  // Render PDF using managed singleton Chromium and job queue (concurrency 2, 20s timeout)
   try {
-    const puppeteer = await getPuppeteer();
-    if (!puppeteer) {
-      return Buffer.from(html, 'utf-8');
+    const pdfBuffer = await pdfJobQueue.add(async () => {
+      const managed = await browserManager.createManagedPage();
+      if (!managed) {
+        return Buffer.from(html, 'utf-8');
+      }
+      try {
+        await managed.page.setContent(html, { waitUntil: 'load', timeout: 15000 });
+        const buffer = await managed.page.pdf({
+          format: 'A4',
+          printBackground: true,
+          margin: { top: '0px', right: '0px', bottom: '0px', left: '0px' }
+        });
+        return buffer;
+      } finally {
+        await managed.close();
+      }
+    });
+
+    if (pdfBuffer && pdfBuffer.length > 0) {
+      pdfCache.set(cacheKey, pdfBuffer);
     }
-    const browser = await puppeteer.launch({
-      headless: 'new',
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
-    });
-
-    const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'networkidle0' });
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: { top: '0px', right: '0px', bottom: '0px', left: '0px' }
-    });
-
-    await browser.close();
     logger.info(`📄 Branded session PDF compiled successfully for candidate: ${candidateName}`);
     return pdfBuffer;
   } catch (puppeteerErr) {
     logger.warn(`Puppeteer compilation error: ${puppeteerErr.message}; returning HTML printable stream.`);
-    return Buffer.from(html, 'utf-8');
+    const fallbackBuffer = Buffer.from(html, 'utf-8');
+    pdfCache.set(cacheKey, fallbackBuffer);
+    return fallbackBuffer;
   }
 }
 
@@ -499,50 +515,70 @@ function buildReportHtml({ candidateName, targetRole, matchPercentage, claimedVs
 }
 
 /**
- * Renders report HTML and exports as high-resolution PDF buffer using Puppeteer.
+ * Renders report HTML and exports as high-resolution PDF buffer using Puppeteer singleton and queue.
  *
  * @param {Object} reportData
+ * @param {string} [reportData.reportVersion='v1']
+ * @param {boolean} [reportData.bypassCache=false]
  * @returns {Promise<Buffer>} PDF Buffer
  */
-export async function exportRoadmapToPdf(reportData) {
+export async function exportRoadmapToPdf(reportData = {}) {
+  const sessionId = reportData.sessionId || reportData.candidateName || 'roadmap-general';
+  const reportVersion = reportData.reportVersion || 'v1';
+  const cacheKey = pdfCache.generateKey(sessionId, `roadmap-${reportVersion}`);
+
+  // Check 1-hour PDF Cache
+  if (!reportData.bypassCache) {
+    const cached = pdfCache.get(cacheKey);
+    if (cached) {
+      logger.info(`📄 [PdfService] PDF cache HIT for roadmap ${sessionId} (${cached.length} bytes)`);
+      return cached;
+    }
+  }
+
   const html = buildReportHtml(reportData);
 
   try {
-    const puppeteer = await getPuppeteer();
-    if (!puppeteer) {
-      return Buffer.from(html, 'utf-8');
-    }
-    const browser = await puppeteer.launch({
-      headless: 'new',
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
-    });
-
-    const page = await browser.newPage();
-    await page.setContent(html, {
-      waitUntil: 'networkidle0',
-      timeout: 30000
-    });
-
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: {
-        top: '25px',
-        bottom: '25px',
-        left: '20px',
-        right: '20px'
+    const pdfBuffer = await pdfJobQueue.add(async () => {
+      const managed = await browserManager.createManagedPage();
+      if (!managed) {
+        return Buffer.from(html, 'utf-8');
+      }
+      try {
+        await managed.page.setContent(html, { waitUntil: 'load', timeout: 15000 });
+        const buffer = await managed.page.pdf({
+          format: 'A4',
+          printBackground: true,
+          margin: {
+            top: '25px',
+            bottom: '25px',
+            left: '20px',
+            right: '20px'
+          }
+        });
+        return buffer;
+      } finally {
+        await managed.close();
       }
     });
 
-    await browser.close();
+    if (pdfBuffer && pdfBuffer.length > 0) {
+      pdfCache.set(cacheKey, pdfBuffer);
+    }
+    logger.info(`📄 Roadmap PDF compiled successfully for candidate: ${reportData.candidateName || 'Candidate'}`);
     return pdfBuffer;
   } catch (err) {
     logger.warn(`Puppeteer roadmap PDF generation error: ${err.message}; returning printable HTML stream.`);
-    return Buffer.from(html, 'utf-8');
+    const fallbackBuffer = Buffer.from(html, 'utf-8');
+    pdfCache.set(cacheKey, fallbackBuffer);
+    return fallbackBuffer;
   }
 }
 
 export default {
   generateSessionReportPdf,
-  exportRoadmapToPdf
+  exportRoadmapToPdf,
+  browserManager,
+  pdfCache,
+  pdfJobQueue
 };

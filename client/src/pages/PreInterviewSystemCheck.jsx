@@ -18,11 +18,9 @@ import {
 import { proctorAPI } from '../services/api.js';
 import { proctorConfigs } from '../config/proctorConfig.js';
 import { encryptFaceEmbedding } from '../utils/crypto.js';
+import { registerMediaStream, stopAllMediaStreams } from '../utils/mediaStreamRegistry.js';
 import AdaptIQLogo from '../components/common/AdaptIQLogo.jsx';
 import MascotRobot from '../components/mascot/MascotRobot.jsx';
-import { initFaceLandmarker, detectFaceLandmarks } from '../services/vision/faceLandmarker.js';
-import { initObjectDetector } from '../services/vision/objectDetector.js';
-import { initFaceIdentity, enrol } from '../services/vision/faceIdentity.js';
 
 /**
  * PreInterviewSystemCheck Page
@@ -64,19 +62,44 @@ export const PreInterviewSystemCheck = () => {
   const [isStarting, setIsStarting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // AI Vision models loading state
+  // AI Vision models loading state (deferred until camera consent & warmed up in Web Worker)
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsLoaded, setModelsLoaded] = useState(false);
   const [modelsError, setModelsError] = useState('');
+  const faceLandmarkerModRef = useRef(null);
+  const faceIdentityModRef = useRef(null);
+  const warmupWorkerRef = useRef(null);
 
   const loadVisionModels = useCallback(async () => {
     setModelsLoading(true);
     setModelsError('');
     try {
+      // Warm up vision assets in a dedicated Web Worker off the main thread
+      if (typeof Worker !== 'undefined' && !warmupWorkerRef.current) {
+        try {
+          const worker = new Worker(new URL('../workers/proctor.worker.js', import.meta.url), {
+            type: 'module'
+          });
+          warmupWorkerRef.current = worker;
+          worker.postMessage({ type: 'WARMUP_VISION_MODELS' });
+        } catch {
+          // Ignore worker warm-up in restricted test environments
+        }
+      }
+
+      const [flMod, odMod, fiMod] = await Promise.all([
+        import('../services/vision/faceLandmarker.js'),
+        import('../services/vision/objectDetector.js'),
+        import('../services/vision/faceIdentity.js')
+      ]);
+
+      faceLandmarkerModRef.current = flMod;
+      faceIdentityModRef.current = fiMod;
+
       await Promise.all([
-        initFaceLandmarker(),
-        initObjectDetector(),
-        initFaceIdentity()
+        flMod.initFaceLandmarker(),
+        odMod.initObjectDetector(),
+        fiMod.initFaceIdentity()
       ]);
       setModelsLoaded(true);
       return true;
@@ -92,10 +115,23 @@ export const PreInterviewSystemCheck = () => {
     }
   }, []);
 
-  // Pre-load vision models in background on mount
+  // Load MediaPipe / COCO-SSD / face-api ONLY after candidate grants consent/camera permission
   useEffect(() => {
-    loadVisionModels();
-  }, [loadVisionModels]);
+    if (hasConsented || checks.permissions) {
+      loadVisionModels();
+    }
+  }, [hasConsented, checks.permissions, loadVisionModels]);
+
+  useEffect(() => {
+    return () => {
+      if (warmupWorkerRef.current) {
+        try {
+          warmupWorkerRef.current.terminate();
+        } catch {}
+        warmupWorkerRef.current = null;
+      }
+    };
+  }, []);
 
   // Media references
   const videoRef = useRef(null);
@@ -137,8 +173,15 @@ export const PreInterviewSystemCheck = () => {
   // Clean up streams & audio context on unmount
   useEffect(() => {
     return () => {
+      stopAllMediaStreams();
       if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
+        try {
+          streamRef.current.getTracks().forEach((track) => track.stop());
+        } catch (e) {}
+        streamRef.current = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
       }
       if (audioContextRef.current) {
         audioContextRef.current.close().catch(() => {});
@@ -186,6 +229,7 @@ export const PreInterviewSystemCheck = () => {
         audio: true
       });
 
+      registerMediaStream(stream);
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -287,8 +331,8 @@ export const PreInterviewSystemCheck = () => {
     // Real Face Detection via MediaPipe FaceLandmarker
     let isSingleFace = false;
     try {
-      if (modelsLoaded) {
-        const landmarkRes = detectFaceLandmarks(video);
+      if (modelsLoaded && faceLandmarkerModRef.current?.detectFaceLandmarks) {
+        const landmarkRes = faceLandmarkerModRef.current.detectFaceLandmarks(video);
         isSingleFace = landmarkRes.faceCount === 1;
       } else {
         // Fallback lighting presence until model finishes loading
@@ -350,7 +394,8 @@ export const PreInterviewSystemCheck = () => {
 
       // REAL 128-d face embedding computation using @vladmandic/face-api
       // Rejects if 0 or >1 face is found in any frame!
-      const real128dEmbedding = await enrol(capturedFrames);
+      const fiMod = faceIdentityModRef.current || (await import('../services/vision/faceIdentity.js'));
+      const real128dEmbedding = await fiMod.enrol(capturedFrames);
 
       // Encrypt the biometric embedding using WebCrypto AES-GCM
       const encryptedPayload = await encryptFaceEmbedding(real128dEmbedding);
@@ -446,6 +491,7 @@ export const PreInterviewSystemCheck = () => {
 
     // Clean up streams to ensure camera is freed for the interview room (non-blocking)
     try {
+      stopAllMediaStreams();
       if (micAnimRef.current) {
         cancelAnimationFrame(micAnimRef.current);
         micAnimRef.current = null;
@@ -457,6 +503,9 @@ export const PreInterviewSystemCheck = () => {
           } catch (e) {}
         });
         streamRef.current = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
       }
       if (audioContextRef.current) {
         try {

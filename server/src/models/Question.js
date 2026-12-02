@@ -39,6 +39,11 @@ const questionSchema = new mongoose.Schema(
         ref: 'Skill'
       }
     ],
+    skillId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Skill',
+      default: null
+    },
     // For MCQ questions
     options: [
       {
@@ -116,12 +121,55 @@ const questionSchema = new mongoose.Schema(
       pValue: { type: Number, default: 1.0 },
       sampleSize: { type: Number, default: 0 },
       lastEvaluated: { type: Date, default: null }
+    },
+    calibration: {
+      status: {
+        type: String,
+        enum: ['expert_estimate', 'pending_review', 'empirically_calibrated'],
+        default: 'expert_estimate'
+      },
+      lastCalibratedAt: { type: Date, default: null },
+      calibratedResponseCount: { type: Number, default: 0 },
+      approvedBy: { type: String, default: null },
+      seA: { type: Number, default: null },
+      seB: { type: Number, default: null },
+      infit: { type: Number, default: null },
+      outfit: { type: Number, default: null },
+      sX2: { type: Number, default: null },
+      sX2PValue: { type: Number, default: null },
+      fitStatus: { type: String, default: 'uncalibrated' },
+      proposedParams: {
+        a: { type: Number, default: null },
+        b: { type: Number, default: null },
+        c: { type: Number, default: null },
+        seA: { type: Number, default: null },
+        seB: { type: Number, default: null },
+        infit: { type: Number, default: null },
+        outfit: { type: Number, default: null },
+        sX2: { type: Number, default: null },
+        sX2PValue: { type: Number, default: null },
+        fitStatus: { type: String, default: null },
+        responseCount: { type: Number, default: 0 },
+        responderCount: { type: Number, default: 0 },
+        computedAt: { type: Date, default: null }
+      }
     }
   },
   {
     timestamps: true
   }
 );
+
+questionSchema.pre('save', function (next) {
+  if (!this.skillId && Array.isArray(this.skills) && this.skills.length > 0) {
+    this.skillId = this.skills[0];
+  }
+  next();
+});
+
+// Performance compound and lookup indexes
+questionSchema.index({ track: 1, status: 1 });
+questionSchema.index({ skillId: 1 });
 
 export const Question = mongoose.model('Question', questionSchema);
 export default Question;

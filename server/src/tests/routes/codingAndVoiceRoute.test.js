@@ -37,6 +37,16 @@ describe('Coding Round & Voice Mode APIs', () => {
     ]
   };
 
+  beforeAll(() => {
+    if (!nock.isActive()) nock.activate();
+    nock.enableNetConnect();
+  });
+
+  afterAll(() => {
+    nock.cleanAll();
+    nock.restore();
+  });
+
   beforeEach(() => {
     jest.spyOn(User, 'findById').mockReturnValue({
       select: jest.fn().mockResolvedValue({

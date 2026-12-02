@@ -2,8 +2,26 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+const apiUrl = process.env.VITE_API_URL || 'http://127.0.0.1:5000/api';
+let apiOrigin = 'http://127.0.0.1:5000';
+try {
+  apiOrigin = new URL(apiUrl).origin;
+} catch {
+  apiOrigin = 'http://127.0.0.1:5000';
+}
+
+const injectApiPreconnect = () => ({
+  name: 'inject-api-preconnect',
+  transformIndexHtml(html) {
+    return html.replace(/http:\/\/127\.0\.0\.1:5000/g, apiOrigin);
+  }
+});
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), injectApiPreconnect()],
+  worker: {
+    format: 'es'
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src')
@@ -62,6 +80,13 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/tests/setup.js',
     include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
-    exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**', '**/.{idea,git,cache,output,temp}/**']
+    exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**', '**/.{idea,git,cache,output,temp}/**'],
+    coverage: {
+      provider: 'v8',
+      include: ['src/hooks/**/*.{js,jsx}'],
+      thresholds: {
+        lines: 70
+      }
+    }
   }
 });

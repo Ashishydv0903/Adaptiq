@@ -84,5 +84,8 @@ const reviewQueueItemSchema = new mongoose.Schema(
   }
 );
 
+// Performance compound index for reviewer queue sorting & filtering
+reviewQueueItemSchema.index({ status: 1, createdAt: 1 });
+
 export const ReviewQueueItem = mongoose.model('ReviewQueueItem', reviewQueueItemSchema);
 export default ReviewQueueItem;

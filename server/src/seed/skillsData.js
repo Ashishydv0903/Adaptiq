@@ -251,6 +251,22 @@ export const comprehensiveSkills = [
     weight: 1.2,
     prerequisites: ['microservices-architecture']
   },
+  {
+    name: 'Java Core & JVM Concurrency',
+    slug: 'java-core',
+    category: 'Backend',
+    description: 'Collections framework, generics, JVM memory model, threads, streams API',
+    weight: 1.1,
+    prerequisites: []
+  },
+  {
+    name: 'C++ Core & Memory Management',
+    slug: 'cpp-core',
+    category: 'Backend',
+    description: 'STL containers, RAII, smart pointers, references, algorithmic complexity',
+    weight: 1.1,
+    prerequisites: []
+  },
 
   // ==========================================
   // 3. DATABASE & DATA MODELING (12 Skills)
@@ -553,7 +569,7 @@ export const comprehensiveSkills = [
     category: 'Data & AI',
     description: 'Linear/Ridge regression, L1/L2 regularization, mean squared error, gradient descent',
     weight: 1.3,
-    prerequisites: ['linear-algebra-statistics']
+    prerequisites: ['linear-algebra-statistics', 'python-core']
   },
   {
     name: 'Feature Engineering & Data Preprocessing',
@@ -561,7 +577,7 @@ export const comprehensiveSkills = [
     category: 'Data & AI',
     description: 'Min-max scaling, Z-score standardization, one-hot encoding, missing value imputation',
     weight: 1.1,
-    prerequisites: ['linear-algebra-statistics']
+    prerequisites: ['linear-algebra-statistics', 'python-core']
   },
   {
     name: 'Dense Vector Embeddings',
@@ -618,6 +634,14 @@ export const comprehensiveSkills = [
     description: '1PL/2PL/3PL models, Fisher information, EAP theta estimation, CAT stopping rules',
     weight: 1.3,
     prerequisites: ['linear-algebra-statistics']
+  },
+  {
+    name: 'Python Core & Data Structures',
+    slug: 'python-core',
+    category: 'Data & AI',
+    description: 'Pythonic idioms, lists/dicts/sets, comprehensions, generators, runtime complexity',
+    weight: 1.2,
+    prerequisites: []
   },
 
   // ==========================================
